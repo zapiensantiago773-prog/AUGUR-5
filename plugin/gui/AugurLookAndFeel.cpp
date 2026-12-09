@@ -57,6 +57,51 @@ void AugurLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w,
                                                   : colours::accent;
     const bool bipolar = static_cast<bool> (props.getWithDefault ("bipolar", false));
     const bool hot = slider.isMouseOverOrDragging();
+    const float angle = startAngle + pos * (endAngle - startAngle);
+
+    if (style::flat)
+    {
+        // LIGHT: a ring knob. A heavy value ring in the section colour on a pale track (from the centre for bipolar
+        // controls), a flat white cap on one soft shadow, and an ink pointer that reaches the cap's edge.
+        const float arcR = r + 4.5f;
+        const float stroke = size >= 40.0f ? 3.5f : 3.0f;
+        juce::Path track;
+        track.addCentredArc (c.x, c.y, arcR, arcR, 0.0f, startAngle, endAngle, true);
+        g.setColour (colours::tickMinor);
+        g.strokePath (track, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        const float from = bipolar ? (startAngle + endAngle) * 0.5f : startAngle;
+        if (bipolar)
+        {
+            juce::Path notch;
+            notch.addRectangle (c.x - 0.75f, c.y - arcR - stroke * 0.5f - 2.5f, 1.5f, 2.5f);
+            g.setColour (colours::tickMajor);
+            g.fillPath (notch);
+        }
+        if (std::abs (angle - from) > 0.01f)
+        {
+            juce::Path arc;
+            arc.addCentredArc (c.x, c.y, arcR, arcR, 0.0f, juce::jmin (from, angle), juce::jmax (from, angle), true);
+            g.setColour (hot ? lit (arcColour, 0.15f) : arcColour);
+            g.strokePath (arc, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        const juce::Rectangle<float> body (c.x - r, c.y - r, size, size);
+        g.setColour (shade (0.05f));
+        g.fillEllipse (body.translated (0.0f, 3.0f).expanded (1.0f));
+        g.setColour (shade (0.10f));
+        g.fillEllipse (body.translated (0.0f, 1.0f));
+        g.setGradientFill (juce::ColourGradient (colours::knobFace, 0.0f, body.getY(), colours::knobFaceShade, 0.0f, body.getBottom(), false));
+        g.fillEllipse (body);
+        g.setColour (hot ? colours::tickMajor : colours::knobEdge);
+        g.drawEllipse (body.reduced (0.5f), 1.0f);
+
+        juce::Path pointer;
+        const float pw = size >= 40.0f ? 3.0f : 2.5f;
+        pointer.addRoundedRectangle (c.x - pw * 0.5f, body.getY() + 2.5f, pw, r * 0.62f, pw * 0.5f);
+        g.setColour (colours::pointer);
+        g.fillPath (pointer, juce::AffineTransform::rotation (angle, c.x, c.y));
+        return;
+    }
 
     // 11 hairline ticks; ends and centre a little darker.
     for (int i = 0; i < 11; ++i)
@@ -75,7 +120,6 @@ void AugurLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w,
         track.addCentredArc (c.x, c.y, arcR, arcR, 0.0f, startAngle, endAngle, true);
         g.setColour (colours::hairline);
         g.strokePath (track, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        const float angle = startAngle + pos * (endAngle - startAngle);
         const float from = bipolar ? (startAngle + endAngle) * 0.5f : startAngle;
         if (std::abs (angle - from) > 0.01f)
         {
@@ -107,7 +151,6 @@ void AugurLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w,
     g.drawEllipse (body.reduced (size * 0.16f), 1.0f);
 
     // Pointer: a fine ink line from near the centre to the edge.
-    const float angle = startAngle + pos * (endAngle - startAngle);
     juce::Path pointer;
     pointer.addRoundedRectangle (c.x - 1.0f, body.getY() + size * 0.08f, 2.0f, size * 0.34f, 1.0f);
     g.setColour (colours::pointer);

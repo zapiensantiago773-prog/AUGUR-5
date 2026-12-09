@@ -18,6 +18,40 @@ void setupDefaultOnDoubleClick (juce::Slider& s, APVTS& state, const juce::Strin
 }
 
 juce::Font labelFont() { return Fonts::jost (9.5f, true, 0.12f); }
+
+// WCAG relative luminance (sRGB).
+float luminance (juce::Colour c)
+{
+    const auto lin = [] (juce::uint8 v) {
+        const float x = static_cast<float> (v) / 255.0f;
+        return x <= 0.04045f ? x / 12.92f : std::pow ((x + 0.055f) / 1.055f, 2.4f);
+    };
+    return 0.2126f * lin (c.getRed()) + 0.7152f * lin (c.getGreen()) + 0.0722f * lin (c.getBlue());
+}
+
+// LIGHT's switches (style::flat). On: filled solid in the section colour, its legend white or ink, whichever the
+// colour carries at 4.5:1 (WCAG AA): white on cobalt, teal and violet, ink on the bright orange and amber.
+// Off: a white face with a grey edge. A lit switch cannot be missed.
+juce::Colour onText (juce::Colour fill)
+{
+    return 1.05f / (luminance (fill) + 0.05f) >= 4.5f ? juce::Colours::white : colours::ink;
+}
+
+constexpr float flatCorner = 7.0f;
+
+void drawFlatFace (juce::Graphics& g, juce::Rectangle<float> r, bool on, bool over, juce::Colour c)
+{
+    if (on)
+    {
+        g.setColour (over ? c.darker (0.1f) : c);
+        g.fillRoundedRectangle (r, flatCorner);
+        return;
+    }
+    g.setColour (over ? colours::surfaceShade : colours::surface);
+    g.fillRoundedRectangle (r, flatCorner);
+    g.setColour (over ? colours::tickMajor : colours::fieldBorder);
+    g.drawRoundedRectangle (r, flatCorner, 1.0f);
+}
 } // namespace
 
 //==============================================================================
@@ -178,15 +212,20 @@ void LedToggle::paintButton (juce::Graphics& g, bool over, bool down)
     const auto r = getLocalBounds().toFloat().reduced (0.5f);
     if (! isEnabled())
         g.beginTransparencyLayer (0.4f); // nothing to act on (an empty AUGURY corner)
-    g.setColour (colours::surface);
-    g.fillRoundedRectangle (r, 5.0f);
-    if (on)
+    if (style::flat)
+        drawFlatFace (g, r, on, over, colour);
+    else
     {
-        g.setColour (colour.withAlpha (0.09f));
+        g.setColour (colours::surface);
         g.fillRoundedRectangle (r, 5.0f);
+        if (on)
+        {
+            g.setColour (colour.withAlpha (0.09f));
+            g.fillRoundedRectangle (r, 5.0f);
+        }
+        g.setColour (on ? colour.withAlpha (over ? 0.85f : 0.65f) : (over ? colours::captionLight.withAlpha (0.55f) : colours::fieldBorder));
+        g.drawRoundedRectangle (r, 5.0f, 1.0f);
     }
-    g.setColour (on ? colour.withAlpha (over ? 0.85f : 0.65f) : (over ? colours::captionLight.withAlpha (0.55f) : colours::fieldBorder));
-    g.drawRoundedRectangle (r, 5.0f, 1.0f);
 
     const bool ids = showIds && idText.isNotEmpty();
     const auto font = ids ? Fonts::mono (8.0f) : labelFont();
@@ -194,9 +233,20 @@ void LedToggle::paintButton (juce::Graphics& g, bool over, bool down)
     const float textW = juce::jmin (juce::GlyphArrangement::getStringWidth (font, shownText), r.getWidth() - 22.0f);
     const float total = 6.0f + 7.0f + textW;
     const float x0 = r.getCentreX() - total * 0.5f;
-    drawLedDot (g, { x0, r.getCentreY() - 3.0f, 6.0f, 6.0f }, colour, on ? 1.0f : 0.0f);
+    const juce::Rectangle<float> dot (x0, r.getCentreY() - 3.0f, 6.0f, 6.0f);
+    if (style::flat)
+    {
+        // The switch's light: a white dot when on, an empty ring when off.
+        g.setColour (on ? onText (colour) : colours::caption);
+        if (on)
+            g.fillEllipse (dot);
+        else
+            g.drawEllipse (dot.reduced (0.6f), 1.2f);
+    }
+    else
+        drawLedDot (g, dot, colour, on ? 1.0f : 0.0f);
     drawTracked (g, shownText, { x0 + 13.0f, r.getY(), textW + 4.0f, r.getHeight() }, font,
-                 on ? lit (colour, 0.2f) : colours::label, juce::Justification::centredLeft);
+                 on ? (style::flat ? onText (colour) : lit (colour, 0.2f)) : colours::label, juce::Justification::centredLeft);
     if (! isEnabled())
         g.endTransparencyLayer();
 }
@@ -219,6 +269,18 @@ void TabButton::paintButton (juce::Graphics& g, bool over, bool)
 {
     const auto r = getLocalBounds().toFloat();
     const bool on = getToggleState();
+    if (style::flat)
+    {
+        // LIGHT: the open tab is an ink pill.
+        if (on || over)
+        {
+            g.setColour (on ? colours::title : colours::surface);
+            g.fillRoundedRectangle (r.reduced (0.5f), flatCorner);
+        }
+        drawTracked (g, getButtonText(), r, Fonts::jost (9.5f, true, 0.2f), on ? juce::Colours::white : (over ? colours::title : colours::captionLight),
+                     juce::Justification::centred);
+        return;
+    }
     if (on)
     {
         g.setColour (colours::surface);
@@ -236,18 +298,23 @@ void SegmentButton::paintButton (juce::Graphics& g, bool over, bool down)
 {
     const bool on = getToggleState() || down;
     const auto r = getLocalBounds().toFloat().reduced (0.5f);
-    g.setColour (colours::surface);
-    g.fillRoundedRectangle (r, 4.0f);
-    if (on)
+    if (style::flat)
+        drawFlatFace (g, r, on, over, colour);
+    else
     {
-        g.setColour (colour.withAlpha (0.12f));
+        g.setColour (colours::surface);
         g.fillRoundedRectangle (r, 4.0f);
+        if (on)
+        {
+            g.setColour (colour.withAlpha (0.12f));
+            g.fillRoundedRectangle (r, 4.0f);
+        }
+        g.setColour (on ? colour.withAlpha (0.75f) : (over ? colours::captionLight.withAlpha (0.55f) : colours::fieldBorder));
+        g.drawRoundedRectangle (r, 4.0f, 1.0f);
     }
-    g.setColour (on ? colour.withAlpha (0.75f) : (over ? colours::captionLight.withAlpha (0.55f) : colours::fieldBorder));
-    g.drawRoundedRectangle (r, 4.0f, 1.0f);
     const bool ids = showIds && idText.isNotEmpty();
     drawTracked (g, ids ? idText : getButtonText(), r.reduced (3.0f, 0.0f), ids ? Fonts::mono (7.0f) : labelFont(),
-                 on ? lit (colour, 0.25f) : colours::label, juce::Justification::centred);
+                 on ? (style::flat ? onText (colour) : lit (colour, 0.25f)) : colours::label, juce::Justification::centred);
 }
 
 //==============================================================================
@@ -269,17 +336,22 @@ void WaveButton::paintButton (juce::Graphics& g, bool over, bool)
 {
     const bool on = getToggleState();
     const auto r = getLocalBounds().toFloat().reduced (0.5f);
-    g.setColour (colours::surface);
-    g.fillRoundedRectangle (r, 5.0f);
-    if (on)
+    if (style::flat)
+        drawFlatFace (g, r, on, over, colour);
+    else
     {
-        g.setColour (colour.withAlpha (0.10f));
+        g.setColour (colours::surface);
         g.fillRoundedRectangle (r, 5.0f);
+        if (on)
+        {
+            g.setColour (colour.withAlpha (0.10f));
+            g.fillRoundedRectangle (r, 5.0f);
+        }
+        g.setColour (on ? colour.withAlpha (0.7f) : (over ? colours::captionLight.withAlpha (0.55f) : colours::fieldBorder));
+        g.drawRoundedRectangle (r, 5.0f, 1.0f);
     }
-    g.setColour (on ? colour.withAlpha (0.7f) : (over ? colours::captionLight.withAlpha (0.55f) : colours::fieldBorder));
-    g.drawRoundedRectangle (r, 5.0f, 1.0f);
-    g.setColour (on ? lit (colour, 0.1f) : colours::icon);
-    g.strokePath (path, juce::PathStrokeType (1.4f, juce::PathStrokeType::mitered, juce::PathStrokeType::butt),
+    g.setColour (on ? (style::flat ? onText (colour) : lit (colour, 0.1f)) : colours::icon);
+    g.strokePath (path, juce::PathStrokeType (style::flat ? 1.6f : 1.4f, juce::PathStrokeType::mitered, juce::PathStrokeType::butt),
                   juce::AffineTransform::translation (r.getCentreX() - 12.0f, r.getCentreY() - 7.0f));
 }
 

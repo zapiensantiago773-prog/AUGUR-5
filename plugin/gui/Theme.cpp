@@ -60,67 +60,67 @@ struct Token
 
 const Token palette[] {
     // Surfaces
-    { colours::background, 0xffe9e6e0, 0xff080b12, 0xff10060b },
-    { colours::deskTop, 0xffefece7, 0xff0d121c, 0xff1b0a13 },
+    { colours::background, 0xffe9ebee, 0xff080b12, 0xff10060b },
+    { colours::deskTop, 0xfff2f3f5, 0xff0d121c, 0xff1b0a13 },
     { colours::panelTop, 0xffffffff, 0xff131a27, 0xff28111b },
-    { colours::panelBottom, 0xfffaf8f4, 0xff0f141f, 0xff1c0b13 },
-    { colours::panelBorder, 0xffd9d4cc, 0xff253049, 0xff8f7244 },
-    { colours::subPanel, 0xfff7f5f0, 0xff0c111a, 0xff200d16 },
-    { colours::subPanelBorder, 0xffe4dfd6, 0xff1d2639, 0xff4d3726 },
+    { colours::panelBottom, 0xffffffff, 0xff0f141f, 0xff1c0b13 },
+    { colours::panelBorder, 0xffdcdfe4, 0xff253049, 0xff8f7244 },
+    { colours::subPanel, 0xfff5f6f8, 0xff0c111a, 0xff200d16 },
+    { colours::subPanelBorder, 0xffe8eaee, 0xff1d2639, 0xff4d3726 },
     { colours::field, 0xffffffff, 0xff090d15, 0xff15070e },
-    { colours::fieldBorder, 0xffd3cec5, 0xff2b3652, 0xff624a31 },
-    { colours::hairline, 0xffe6e2da, 0xff1c2434, 0xff3a2420 },
+    { colours::fieldBorder, 0xffd3d7dd, 0xff2b3652, 0xff624a31 },
+    { colours::hairline, 0xffe7e9ed, 0xff1c2434, 0xff3a2420 },
     { colours::surface, 0xffffffff, 0xff151c2a, 0xff23101a },
-    { colours::surfaceShade, 0xfff3f0ea, 0xff111723, 0xff1d0d15 },
-    { colours::popup, 0xfffdfcfa, 0xff111824, 0xff1f0c16 },
-    { colours::tooltip, 0xff26272b, 0xff1d2638, 0xff2f1521 },
-    { colours::tooltipText, 0xfff4f1ec, 0xffeef3ff, 0xfff4ead8 },
-    { colours::shadow, 0xff000000, 0xff000000, 0xff000000 },
+    { colours::surfaceShade, 0xfff1f3f5, 0xff111723, 0xff1d0d15 },
+    { colours::popup, 0xffffffff, 0xff111824, 0xff1f0c16 },
+    { colours::tooltip, 0xff14161b, 0xff1d2638, 0xff2f1521 },
+    { colours::tooltipText, 0xfff4f5f7, 0xffeef3ff, 0xfff4ead8 },
+    { colours::shadow, 0xff0e1420, 0xff000000, 0xff000000 },
     // Type
-    { colours::title, 0xff1b1b1d, 0xfff2f5ff, 0xfff6ecd9 },
-    { colours::subTitle, 0xff2a2a2d, 0xffdde4f2, 0xffeadfc8 },
-    { colours::text, 0xff19191b, 0xffeaf0fb, 0xfff4ead8 },
-    { colours::label, 0xff3b3936, 0xffb8c2d8, 0xffcfc1a8 },
-    { colours::captionLight, 0xff6a665f, 0xff8e99b3, 0xffa99883 },
-    { colours::caption, 0xff8b867d, 0xff6c7791, 0xff88786b },
-    { colours::headerButton, 0xff55524c, 0xffaeb8cf, 0xffcfc1a8 },
-    { colours::icon, 0xff46443f, 0xffc4cde2, 0xffddd0b7 },
-    // Accents: terracotta / slate / sage / plum / amber on LIGHT; sodium amber / turquoise / lime / electric red /
+    { colours::title, 0xff14161b, 0xfff2f5ff, 0xfff6ecd9 },
+    { colours::subTitle, 0xff1f2228, 0xffdde4f2, 0xffeadfc8 },
+    { colours::text, 0xff14161b, 0xffeaf0fb, 0xfff4ead8 },
+    { colours::label, 0xff2c3036, 0xffb8c2d8, 0xffcfc1a8 },
+    { colours::captionLight, 0xff5e636b, 0xff8e99b3, 0xffa99883 },
+    { colours::caption, 0xff6b717a, 0xff6c7791, 0xff88786b },
+    { colours::headerButton, 0xff4a4f57, 0xffaeb8cf, 0xffcfc1a8 },
+    { colours::icon, 0xff3a3f47, 0xffc4cde2, 0xffddd0b7 },
+    // Accents: sun orange / cobalt / teal / violet / amber on LIGHT; sodium amber / turquoise / lime / electric red /
     // sodium orange on NEON; gold / jade / platinum / rose quartz / copper on IMPERIAL.
-    { colours::accent, 0xffc8552f, 0xffffb000, 0xffdcb46a },
-    { colours::slate, 0xff3c6684, 0xff00e5c7, 0xff86c5a8 },
-    { colours::sage, 0xff6b8661, 0xffb6f23a, 0xffd9d4cc },
-    { colours::plum, 0xff7d6596, 0xffff3b5c, 0xffe8a0b4 },
-    { colours::amber, 0xffb7822b, 0xffff8a3d, 0xffde915e },
-    { colours::ink, 0xff26272b, 0xffeef3ff, 0xfff4ead8 },
+    { colours::accent, 0xffd96a1c, 0xffffb000, 0xffdcb46a },
+    { colours::slate, 0xff3a6fd8, 0xff00e5c7, 0xff86c5a8 },
+    { colours::sage, 0xff178270, 0xffb6f23a, 0xffd9d4cc },
+    { colours::plum, 0xff7b61d9, 0xffff3b5c, 0xffe8a0b4 },
+    { colours::amber, 0xffc98a12, 0xffff8a3d, 0xffde915e },
+    { colours::ink, 0xff14161b, 0xffeef3ff, 0xfff4ead8 },
     // Controls
-    { colours::led, 0xffd2582f, 0xffffb000, 0xffe9c477 },
-    { colours::ledOff, 0xffd6d1c8, 0xff1b2333, 0xff3a2229 },
-    { colours::ledText, 0xffb24a26, 0xffffc23d, 0xffe9c477 },
-    { colours::pointer, 0xff1d1d20, 0xfff4f7ff, 0xfff6ecd9 },
-    { colours::tickMajor, 0xffaaa49a, 0xff58647f, 0xffa88a52 },
-    { colours::tickMinor, 0xffd2ccc3, 0xff2a3450, 0xff4c3428 },
-    { colours::knobBody, 0xfffdfcfa, 0xff151c2a, 0xff231019 },
-    { colours::knobEdge, 0xffcfc9bf, 0xff313c58, 0xffbb985c },
+    { colours::led, 0xffe07b26, 0xffffb000, 0xffe9c477 },
+    { colours::ledOff, 0xffd5d9df, 0xff1b2333, 0xff3a2229 },
+    { colours::ledText, 0xffa9500f, 0xffffc23d, 0xffe9c477 },
+    { colours::pointer, 0xff14161b, 0xfff4f7ff, 0xfff6ecd9 },
+    { colours::tickMajor, 0xff9ea3ab, 0xff58647f, 0xffa88a52 },
+    { colours::tickMinor, 0xffdfe2e6, 0xff2a3450, 0xff4c3428 },
+    { colours::knobBody, 0xffffffff, 0xff151c2a, 0xff231019 },
+    { colours::knobEdge, 0xffd0d4da, 0xff313c58, 0xffbb985c },
     { colours::knobFace, 0xffffffff, 0xff222b3d, 0xff3d1d2b },
-    { colours::knobFaceShade, 0xffe9e5de, 0xff0c111a, 0xff12060c },
-    { colours::knobRing, 0xffeeebe5, 0xff2a3448, 0xff5f4529 },
+    { colours::knobFaceShade, 0xfff2f4f6, 0xff0c111a, 0xff12060c },
+    { colours::knobRing, 0xffeef0f3, 0xff2a3448, 0xff5f4529 },
     { colours::thumb, 0xffffffff, 0xff222b3d, 0xff2b131e },
-    { colours::wheelEdge, 0xffe6e2db, 0xff0b0f18, 0xff0e050a },
+    { colours::wheelEdge, 0xffe3e6ea, 0xff0b0f18, 0xff0e050a },
     { colours::keyWhite, 0xffffffff, 0xff2b3549, 0xfff3ead6 },
-    { colours::keyWhiteShade, 0xfff3f0ea, 0xff1d2536, 0xffdccfb3 },
-    { colours::keyWhiteDown, 0xfff6e3d8, 0xff3a2f12, 0xfff0d796 },
-    { colours::keyWhiteDownShade, 0xffefcdbb, 0xff54400c, 0xffd3ad5d },
-    { colours::keyBlack, 0xff3a3a3e, 0xff070a10, 0xff1c1316 },
-    { colours::keyBlackShade, 0xff1e1e21, 0xff020306, 0xff050304 },
-    { colours::idText, 0xff3c6684, 0xff00e5c7, 0xffdcb46a },
+    { colours::keyWhiteShade, 0xfff1f3f5, 0xff1d2536, 0xffdccfb3 },
+    { colours::keyWhiteDown, 0xfffbe3d0, 0xff3a2f12, 0xfff0d796 },
+    { colours::keyWhiteDownShade, 0xfff4c9a6, 0xff54400c, 0xffd3ad5d },
+    { colours::keyBlack, 0xff2a2d33, 0xff070a10, 0xff1c1316 },
+    { colours::keyBlackShade, 0xff14161b, 0xff020306, 0xff050304 },
+    { colours::idText, 0xff3a6fd8, 0xff00e5c7, 0xffdcb46a },
     // The horizon: LIGHT's paper landscape; NEON's night sky with a sodium-red sun; IMPERIAL's wine dusk and a gold sun.
-    { colours::skyTop, 0xfffefdfb, 0xff04060b, 0xff0c0408 },
-    { colours::skyLow, 0xfff3eee6, 0xff111a2c, 0xff2c1321 },
-    { colours::groundTop, 0xfffbf9f5, 0xff0b101a, 0xff1c0b13 },
-    { colours::groundLow, 0xfff2eee7, 0xff06090f, 0xff0b0408 },
-    { colours::sunHigh, 0xfffbeee4, 0xffffd27a, 0xfffbe8b4 },
-    { colours::sunLow, 0xfff0c4aa, 0xffff3b5c, 0xffc48a3a },
+    { colours::skyTop, 0xffffffff, 0xff04060b, 0xff0c0408 },
+    { colours::skyLow, 0xfff0f2f5, 0xff111a2c, 0xff2c1321 },
+    { colours::groundTop, 0xfffcfcfd, 0xff0b101a, 0xff1c0b13 },
+    { colours::groundLow, 0xffeef0f3, 0xff06090f, 0xff0b0408 },
+    { colours::sunHigh, 0xfffdf0e4, 0xffffd27a, 0xfffbe8b4 },
+    { colours::sunLow, 0xfff7c49a, 0xffff3b5c, 0xffc48a3a },
     { colours::ridge, 0xf7ffffff, 0xf7141b29, 0xf71e0c15 },
 };
 
@@ -181,6 +181,7 @@ void applySkin (Skin s)
     style::glow = s == Skin::Neon;
     style::gilded = s == Skin::Imperial;
     style::shadow = s == Skin::Light ? 1.0f : 2.2f;
+    style::flat = s == Skin::Light;
 }
 
 Skin loadSavedSkin()
@@ -311,6 +312,25 @@ void drawSection (juce::Graphics& g, juce::Rectangle<float> r, const juce::Strin
     // glow included).
     if (! g.clipRegionIntersects (r.expanded (8.0f).getSmallestIntegerContainer()))
         return;
+    if (style::flat)
+    {
+        // LIGHT: a flat white card on one soft, cool shadow; the title in ink after a short bar in the section's colour.
+        g.setColour (shade (0.03f));
+        g.fillRoundedRectangle (r.translated (0.0f, 4.0f).expanded (2.0f), 14.0f);
+        g.setColour (shade (0.05f));
+        g.fillRoundedRectangle (r.translated (0.0f, 1.0f), 12.0f);
+        g.setColour (colours::panelTop);
+        g.fillRoundedRectangle (r, 12.0f);
+        g.setColour (colours::panelBorder);
+        g.drawRoundedRectangle (r.reduced (0.5f), 12.0f, 1.0f);
+        if (title.isEmpty())
+            return;
+        g.setColour (accent);
+        g.fillRoundedRectangle (r.getX() + 18.0f, r.getY() + 16.0f, 3.0f, 15.0f, 1.5f);
+        drawTracked (g, title, { r.getX() + 29.0f, r.getY() + 14.5f, r.getWidth() - 47.0f, 18.0f }, Fonts::jost (13.0f, true, 0.18f),
+                     colours::title, juce::Justification::centredLeft);
+        return;
+    }
     // The card: a soft two-step shadow, the face (white paper on LIGHT), the edge.
     g.setColour (shade (0.035f));
     g.fillRoundedRectangle (r.translated (0.0f, 3.0f).expanded (1.5f), 11.0f);
@@ -366,9 +386,12 @@ void drawSubSection (juce::Graphics& g, juce::Rectangle<float> r, const juce::St
     if (! g.clipRegionIntersects (r.expanded (2.0f).getSmallestIntegerContainer()))
         return;
     g.setColour (colours::subPanel);
-    g.fillRoundedRectangle (r, 7.0f);
-    g.setColour (style::glow ? accent.withAlpha (0.45f) : colours::subPanelBorder);
-    g.drawRoundedRectangle (r.reduced (0.5f), 7.0f, 1.0f);
+    g.fillRoundedRectangle (r, style::flat ? 9.0f : 7.0f);
+    if (! style::flat) // LIGHT: a tinted inset, no edge
+    {
+        g.setColour (style::glow ? accent.withAlpha (0.45f) : colours::subPanelBorder);
+        g.drawRoundedRectangle (r.reduced (0.5f), 7.0f, 1.0f);
+    }
     if (title.isEmpty())
         return;
     if (style::gilded)
