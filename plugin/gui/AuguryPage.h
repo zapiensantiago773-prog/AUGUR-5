@@ -17,7 +17,8 @@ class AuguryPage final : public juce::Component
 public:
     AuguryPage (AuguryModel& model, std::function<juce::String()> currentSoundName);
     ~AuguryPage() override;
-    void paint (juce::Graphics&) override;
+    void paint (juce::Graphics&) override;            // what changes: the corners, AMOUNT, the omen's number
+    void paintBackground (juce::Graphics&) const;      // the cards, drawn into the editor's cached background
     void poll();
 
 private:

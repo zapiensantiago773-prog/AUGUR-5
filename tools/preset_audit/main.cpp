@@ -9,6 +9,7 @@
 #include "Parameters.h"
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
+#include "ThreadCpu.h"
 
 #include <atomic>
 #include <chrono>
@@ -1999,6 +2000,152 @@ int paintBench (float scale)
     return 0;
 }
 
+// --cpu-presets [seconds]: every factory preset through the real processor (48 kHz, 256-sample blocks, the quality
+// it saves), a five-note chord held: CPU of one core, and the slowest block against the block's duration (a block
+// that takes longer than its duration is a dropout in the host). Heaviest first.
+int cpuPresets (double seconds)
+{
+    constexpr double sr = 48000.0;
+    constexpr int block = 256;
+    std::unique_ptr<juce::AudioProcessor> base (createPluginFilter());
+    auto* proc = dynamic_cast<Augur5Processor*> (base.get());
+    proc->setPlayConfigDetails (0, 2, sr, block);
+    proc->prepareToPlay (sr, block);
+    auto& presets = proc->getPresets();
+    struct Row
+    {
+        juce::String name;
+        double cpu, worst;
+    };
+    std::vector<Row> rows;
+    juce::AudioBuffer<float> buffer (2, block);
+    const int blocks = static_cast<int> (seconds * sr / block);
+    for (int i = 0; i < presets.getNumFactoryPresets(); ++i)
+    {
+        presets.loadFactoryNow (i);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 40; ++b) // settle: smoothing, fades
+        {
+            buffer.clear();
+            proc->processBlock (buffer, midi);
+        }
+        for (const int n : { 48, 55, 60, 64, 67 })
+            midi.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
+        double total = 0.0, worst = 0.0;
+        for (int b = 0; b < blocks; ++b)
+        {
+            buffer.clear();
+            const auto t0 = juce::Time::getHighResolutionTicks();
+            proc->processBlock (buffer, midi);
+            const double dt = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);
+            midi.clear();
+            total += dt;
+            if (b >= 4)
+                worst = juce::jmax (worst, dt);
+        }
+        midi.clear();
+        for (const int n : { 48, 55, 60, 64, 67 })
+            midi.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+        buffer.clear();
+        proc->processBlock (buffer, midi);
+        rows.push_back ({ presets.getFactoryName (i), 100.0 * total / (blocks * block / sr), 100.0 * worst / (block / sr) });
+    }
+    std::sort (rows.begin(), rows.end(), [] (const Row& a, const Row& b) { return a.cpu > b.cpu; });
+    std::vector<double> cpus;
+    for (const auto& r : rows)
+        cpus.push_back (r.cpu);
+    std::printf ("%d presets: median %.1f %% of one core, heaviest %.1f %%\n", static_cast<int> (rows.size()), cpus[cpus.size() / 2], cpus.front());
+    std::printf ("%-28s %8s %16s\n", "preset", "CPU %", "slowest block %");
+    for (size_t i = 0; i < rows.size(); ++i)
+        if (i < 15 || rows[i].worst > 50.0)
+            std::printf ("%-28s %8.1f %16.1f\n", rows[i].name.toRawUTF8(), rows[i].cpu, rows[i].worst);
+    return 0;
+}
+
+// --ui-load [seconds] [scale, 0 = as it opens] [play] [tab]: the editor in a real window, as a host shows it, for a while: how much
+// CPU the message thread spends on the editor's timers and paints. That thread also runs the host's own interface
+// (Ableton Live's included), so what the editor takes there is what makes the host feel slow. play = 1 holds a
+// five-note chord on a real-time audio thread (the horizon then draws the live spectrum); 2 = the same while the host
+// automates four knobs; 0 = idle.
+int uiLoad (double seconds, float scale, int playMode, int tab)
+{
+    const bool play = playMode > 0, automate = playMode > 1;
+    constexpr double sr = 48000.0;
+    constexpr int block = 256;
+    std::unique_ptr<juce::AudioProcessor> base (createPluginFilter());
+    auto* proc = dynamic_cast<Augur5Processor*> (base.get());
+    proc->setPlayConfigDetails (0, 2, sr, block);
+    proc->prepareToPlay (sr, block);
+
+    std::atomic<bool> running { true };
+    std::atomic<double> audioCpuNow { 0.0 }; // the audio thread's CPU time so far, published after every block
+    std::thread audio;
+    if (play)
+        audio = std::thread ([&] {
+            juce::AudioBuffer<float> buffer (2, block);
+            juce::MidiBuffer midi;
+            for (const int n : { 48, 55, 60, 64, 67 })
+                midi.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
+            const auto period = std::chrono::microseconds (static_cast<long long> (1.0e6 * block / sr));
+            auto next = std::chrono::steady_clock::now();
+            // play = 2: the host also automates four knobs (cutoff, resonance, PW A, LFO rate), as a track's
+            // automation lanes do: every knob on the panel then moves, about 190 times a second.
+            juce::RangedAudioParameter* automated[] { proc->getParameters().getParameter ("flt_cutoff"), proc->getParameters().getParameter ("flt_reso"),
+                                                      proc->getParameters().getParameter ("osc1_pw"), proc->getParameters().getParameter ("lfo_rate") };
+            double phase = 0.0;
+            while (running.load())
+            {
+                if (automate)
+                {
+                    phase += block / sr;
+                    for (size_t a = 0; a < std::size (automated); ++a)
+                        if (automated[a] != nullptr)
+                            automated[a]->setValueNotifyingHost (0.5f + 0.4f * static_cast<float> (std::sin (phase * (1.0 + 0.3 * static_cast<double> (a)))));
+                }
+                buffer.clear();
+                proc->processBlock (buffer, midi);
+                midi.clear();
+                audioCpuNow = augur::tools::threadCpuSeconds();
+                next += period;
+                std::this_thread::sleep_until (next);
+            }
+        });
+
+    auto* editor = dynamic_cast<Augur5Editor*> (base->createEditorIfNeeded());
+    if (scale <= 0.0f) // the size the editor opens at on this screen
+        scale = editor->fitScale();
+    editor->setScale (scale);
+    editor->showTab (tab);
+    editor->addToDesktop (juce::ComponentPeer::windowHasTitleBar);
+    editor->setTopLeftPosition (20, 40);
+    editor->setVisible (true);
+    if (const auto engine = juce::SystemStats::getEnvironmentVariable ("AUGUR_RENDER_ENGINE", {}); engine.isNotEmpty() && editor->getPeer() != nullptr)
+        editor->getPeer()->setCurrentRenderingEngine (engine.getIntValue());
+    if (editor->getPeer() != nullptr)
+        std::printf ("rendering engine: %s\n", editor->getPeer()->getAvailableRenderingEngines()[editor->getPeer()->getCurrentRenderingEngine()].toRawUTF8());
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (1500); // first paint, caches, settle
+
+    const double wall0 = juce::Time::getMillisecondCounterHiRes();
+    const double main0 = augur::tools::threadCpuSeconds(), all0 = augur::tools::processCpuSeconds(), audio0 = audioCpuNow.load();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (static_cast<int> (seconds * 1000.0));
+    const double wall = (juce::Time::getMillisecondCounterHiRes() - wall0) * 0.001;
+    const double mainCpu = augur::tools::threadCpuSeconds() - main0;
+    const double allCpu = augur::tools::processCpuSeconds() - all0;
+    const double audioCpu = audioCpuNow.load() - audio0;
+    running = false;
+    if (audio.joinable())
+        audio.join();
+    const double peerScale = editor->getPeer() != nullptr ? editor->getPeer()->getPlatformScaleFactor() : 1.0;
+    std::printf ("ui-load %s, tab %d, window %.0f%% x display %.0f%%: message thread %5.1f %%, process (minus audio) %5.1f %%, audio %4.1f %%\n",
+                 automate ? "playing + automation" : (play ? "playing" : "idle"), tab, scale * 100.0, peerScale * 100.0, 100.0 * mainCpu / wall,
+                 100.0 * (allCpu - (play ? audioCpu : 0.0)) / wall, 100.0 * audioCpu / wall);
+    editor->setVisible (false);
+    editor->removeFromDesktop();
+    base->editorBeingDeleted (editor);
+    delete editor;
+    return 0;
+}
+
 int main (int argc, char** argv)
 {
     if (argc >= 2 && std::strcmp (argv[1], "--params") == 0)
@@ -2047,6 +2194,11 @@ int main (int argc, char** argv)
         return checkSkins();
     if (argc >= 2 && std::strcmp (argv[1], "--paint-bench") == 0)
         return paintBench (argc >= 3 ? static_cast<float> (std::atof (argv[2])) : 1.0f);
+    if (argc >= 2 && std::strcmp (argv[1], "--cpu-presets") == 0)
+        return cpuPresets (argc >= 3 ? std::atof (argv[2]) : 3.0);
+    if (argc >= 2 && std::strcmp (argv[1], "--ui-load") == 0)
+        return uiLoad (argc >= 3 ? std::atof (argv[2]) : 6.0, argc >= 4 ? static_cast<float> (std::atof (argv[3])) : 1.0f,
+                       argc >= 5 ? std::atoi (argv[4]) : 0, argc >= 6 ? std::atoi (argv[5]) : 0);
     if (argc >= 3 && (std::strcmp (argv[1], "--install-pack") == 0 || std::strcmp (argv[1], "--import-folder") == 0))
     {
         // Same code paths as the browser's "Install expansion pack" / "Add presets folder".

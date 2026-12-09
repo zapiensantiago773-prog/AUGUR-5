@@ -17,20 +17,25 @@ namespace augur5::ui
 // with fine ink lines on paper, so the sound flows into the distance under a pale sun that breathes with the
 // level. A flock of birds crosses the sky (an augur read the flight of birds); they beat their wings faster
 // when the instrument plays. With no audio an idle landscape keeps the panel alive.
-class Horizon final : public juce::Component, private juce::Timer
+class Horizon final : public juce::Component
 {
 public:
     Horizon (AudioTap& tap, std::function<double()> sampleRate);
-    ~Horizon() override;
 
     void paint (juce::Graphics&) override;
+    void resized() override { ridgesHead = -1; }
+    // One frame (30 Hz), from the editor's timer: everything that animates is then drawn in one paint per tick
+    // (each paint has a fixed cost on Windows' Direct2D, about 4 % of the message thread at 30 Hz; D-063).
+    void tick();
 
     static constexpr int points = 112; // horizontal resolution of each ridge
     static constexpr int layers = 18;  // ridges in depth
 
 private:
-    void timerCallback() override;
     void analyse();
+    static void addChain (juce::Path&, const juce::Point<float>* pts, float offset, bool forward);
+    static void makeRibbon (juce::Path&, const juce::Point<float>* pts, float width);
+    void buildRidges(); // the ridge paths, rebuilt only when a new ridge arrives (every other frame) or the size changes
     void makeIdleFrame (float time, float* out) const;
     void pushLayer (const float* frame, float level);
     void paintBirds (juce::Graphics&, juce::Rectangle<float> sky, float level) const;
@@ -51,9 +56,15 @@ private:
     std::array<std::array<float, static_cast<size_t> (points)>, static_cast<size_t> (layers)> history {};
     std::array<float, static_cast<size_t> (layers)> historyLevel {};
     int historyHead = 0;
+    // Per ridge: its fill and its ink line, drawn as a ribbon (two offset edges) instead of a stroke: JUCE's stroker
+    // rebuilt the outline of 18 curves on every frame. The nearest ridge also has a wider, faint glow.
+    std::array<juce::Path, static_cast<size_t> (layers)> ridgeFills, ridgeInk;
+    juce::Path frontGlow;
+    std::array<float, static_cast<size_t> (layers)> ridgeTop {};
+    int ridgesHead = -1; // the history head the paths were built for
 
     float rms = 0.0f, idleMix = 1.0f, time = 0.0f, flap = 0.0f;
-    int tick = 0, silentFrames = 1000;
+    int frameCount = 0, silentFrames = 1000;
 };
 
 } // namespace augur5::ui

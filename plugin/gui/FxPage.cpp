@@ -763,7 +763,7 @@ void FxPage::resized()
         e->setBounds (68, 146, 1400, 482);
 }
 
-void FxPage::paint (juce::Graphics& g)
+void FxPage::paintBackground (juce::Graphics& g) const
 {
     drawSection (g, { 52.0f, 10.0f, 1432.0f, 112.0f }, "EFFECTS CHAIN", colours::accent);
     drawTracked (g, juce::String::fromUTF8 ("voice bus  \xe2\x86\x92  FUZZ  \xe2\x86\x92  rack (drag a unit to reorder)  \xc2\xb7  click a unit to edit it"),

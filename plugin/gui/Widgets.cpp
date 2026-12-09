@@ -21,6 +21,95 @@ juce::Font labelFont() { return Fonts::jost (9.5f, true, 0.12f); }
 } // namespace
 
 //==============================================================================
+// PolledSliderAttachment
+
+namespace
+{
+std::vector<PolledSliderAttachment*>& liveAttachments() // message thread only
+{
+    static std::vector<PolledSliderAttachment*> all;
+    return all;
+}
+} // namespace
+
+PolledSliderAttachment::PolledSliderAttachment (APVTS& state, const juce::String& paramId, juce::Slider& s)
+    : slider (s), attachment (*state.getParameter (paramId), [this] (float v) { received (v); }, state.undoManager)
+{
+    auto& param = *state.getParameter (paramId);
+    // As juce::SliderParameterAttachment does: the parameter's text, default and (skewed) range on the slider.
+    slider.valueFromTextFunction = [&param] (const juce::String& text) { return static_cast<double> (param.convertFrom0to1 (param.getValueForText (text))); };
+    slider.textFromValueFunction = [&param] (double value) { return param.getText (param.convertTo0to1 (static_cast<float> (value)), 0); };
+    slider.setDoubleClickReturnValue (true, param.convertFrom0to1 (param.getDefaultValue()));
+
+    auto range = param.getNormalisableRange();
+    auto from0to1 = [range] (double start, double end, double normalised) mutable {
+        range.start = static_cast<float> (start);
+        range.end = static_cast<float> (end);
+        return static_cast<double> (range.convertFrom0to1 (static_cast<float> (normalised)));
+    };
+    auto to0to1 = [range] (double start, double end, double mapped) mutable {
+        range.start = static_cast<float> (start);
+        range.end = static_cast<float> (end);
+        return static_cast<double> (range.convertTo0to1 (static_cast<float> (mapped)));
+    };
+    auto snap = [range] (double start, double end, double mapped) mutable {
+        range.start = static_cast<float> (start);
+        range.end = static_cast<float> (end);
+        return static_cast<double> (range.snapToLegalValue (static_cast<float> (mapped)));
+    };
+    juce::NormalisableRange<double> sliderRange { static_cast<double> (range.start), static_cast<double> (range.end), std::move (from0to1),
+                                                  std::move (to0to1), std::move (snap) };
+    sliderRange.interval = range.interval;
+    sliderRange.skew = range.skew;
+    sliderRange.symmetricSkew = range.symmetricSkew;
+    slider.setNormalisableRange (sliderRange);
+
+    attachment.sendInitialUpdate(); // applied at once: the knob opens where its parameter is
+    constructing = false;
+    slider.valueChanged();
+    slider.addListener (this);
+    liveAttachments().push_back (this);
+}
+
+PolledSliderAttachment::~PolledSliderAttachment()
+{
+    auto& all = liveAttachments();
+    all.erase (std::remove (all.begin(), all.end(), this), all.end());
+    slider.removeListener (this);
+}
+
+void PolledSliderAttachment::pollAll()
+{
+    for (auto* a : liveAttachments())
+        a->poll();
+}
+
+void PolledSliderAttachment::received (float newValue)
+{
+    pending = newValue;
+    hasPending = true;
+    if (constructing)
+        poll();
+}
+
+void PolledSliderAttachment::poll()
+{
+    if (! hasPending)
+        return;
+    hasPending = false;
+    if (slider.isMouseButtonDown())
+        return; // the hand is on it: the slider is the source, and the parameter already has its value
+    const juce::ScopedValueSetter<bool> svs (ignoreCallbacks, true);
+    slider.setValue (pending, juce::sendNotificationSync);
+}
+
+void PolledSliderAttachment::sliderValueChanged (juce::Slider*)
+{
+    if (! ignoreCallbacks)
+        attachment.setValueAsPartOfGesture (static_cast<float> (slider.getValue()));
+}
+
+//==============================================================================
 // Knob
 
 void Knob::FineSlider::mouseDown (const juce::MouseEvent& e)
@@ -38,7 +127,7 @@ Knob::Knob (APVTS& state, const juce::String& id, const juce::String& text, int 
     slider.setMouseDragSensitivity (240);
     slider.getProperties().set ("arc", static_cast<juce::int64> (c.getARGB()));
     addAndMakeVisible (slider);
-    attachment = std::make_unique<APVTS::SliderAttachment> (state, id, slider);
+    attachment = std::make_unique<PolledSliderAttachment> (state, id, slider);
     setupDefaultOnDoubleClick (slider, state, id);
     if (param != nullptr)
     {
@@ -433,7 +522,7 @@ LevelFader::LevelFader (APVTS& state, const juce::String& id, const juce::String
     slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     slider.setPopupDisplayEnabled (true, false, nullptr, 1200);
     addAndMakeVisible (slider);
-    attachment = std::make_unique<APVTS::SliderAttachment> (state, id, slider);
+    attachment = std::make_unique<PolledSliderAttachment> (state, id, slider);
     setupDefaultOnDoubleClick (slider, state, id);
 }
 
@@ -510,7 +599,7 @@ MatrixRow::MatrixRow (APVTS& state, int s) : slot (s)
     addAndMakeVisible (amount);
     srcAttachment = std::make_unique<APVTS::ComboBoxAttachment> (state, params::mmSrc (slot), source);
     dstAttachment = std::make_unique<APVTS::ComboBoxAttachment> (state, params::mmDst (slot), dest);
-    amtAttachment = std::make_unique<APVTS::SliderAttachment> (state, params::mmAmt (slot), amount);
+    amtAttachment = std::make_unique<PolledSliderAttachment> (state, params::mmAmt (slot), amount);
     setupDefaultOnDoubleClick (amount, state, params::mmAmt (slot));
     source.onChange = dest.onChange = [this] { refreshActive(); };
     refreshActive();

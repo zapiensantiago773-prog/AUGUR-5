@@ -33,7 +33,8 @@ public:
     FxPage (APVTS&, FxModel&);
     ~FxPage() override;
 
-    void paint (juce::Graphics&) override;
+    // The page's cards, drawn by the editor into its cached background (page coordinates): nothing here moves.
+    void paintBackground (juce::Graphics&) const;
     void resized() override;
     void poll(); // GUI timer: live views, order changes from presets
 

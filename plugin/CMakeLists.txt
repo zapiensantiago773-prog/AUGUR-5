@@ -102,6 +102,8 @@ target_include_directories(augur_preset_audit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR
 target_sources(augur_preset_audit PRIVATE
     ${CMAKE_SOURCE_DIR}/tools/preset_audit/main.cpp
     ${CMAKE_SOURCE_DIR}/tools/preset_audit/PackAnalysis.h
+    ${CMAKE_SOURCE_DIR}/tools/preset_audit/ThreadCpu.h
+    ${CMAKE_SOURCE_DIR}/tools/preset_audit/ThreadCpu.cpp
     PluginProcessor.cpp
     ParameterLayout.cpp
     Presets.cpp

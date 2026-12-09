@@ -987,3 +987,32 @@ Pedido del usuario: "revisa todo el instrumento, si hace falta corregir algo haz
 
 ## D-062 · Versión 1.7.0 (2026-11-13)
 El usuario pidió dejar el modelo mejorado: se publica como 1.7.0 con D-060 (SPREAD centrado, determinismo con el tamaño de bloque) y D-061 (auditoría del rack y del motor). Notas de la versión: `docs/release_notes_1.7.0.md`. 103 tests y pluginval estricto en verde con el binario 1.7.0. Los packs no cambian.
+
+## D-063 · Ableton: la interfaz deja de cargar el hilo de mensajes (2026-12-09)
+Pedido del usuario: "que no se trabe en Ableton". La interfaz de Ableton corre en el mismo hilo de mensajes que el editor del plugin: todo lo que el editor gasta ahí se lo quita a Ableton. El tamaño de la ventana no cambia.
+- **Medición:** `augur_preset_audit --ui-load [segundos] [escala, 0 = como abre] [tocar 0/1/2] [pestaña]` abre el editor real en una ventana del escritorio, con el procesador a 48 kHz / 256 y, si se pide, un hilo de audio en tiempo real que sostiene un acorde de 5 notas (modo 2: además automatiza `flt_cutoff`, `flt_reso`, `osc1_pw` y `lfo_rate` en cada bloque, como la automatización de un DAW). Mide el CPU del hilo de mensajes, el del proceso sin el hilo de audio y el del audio (`ThreadCpu`: `GetThreadTimes` / `clock_gettime`). Siempre al tamaño con el que abre (75 % de ventana × 125 % de pantalla en este equipo): una ventana de prueba al 100 % no cabe en la pantalla, deja el horizonte fuera y da cifras engañosas.
+- **Causas encontradas:**
+  - Con Direct2D (el motor de JUCE 8 en Windows) cada ciclo de repintado tiene un costo fijo de 4–7 % del hilo a 30 Hz, aunque solo se rellene un color. El horizonte tenía su propio temporizador además del del editor: dos ciclos por cuadro.
+  - Cada repintado del horizonte volvía a pintar debajo todo el escritorio: degradado, patrón, cabecera, tarjetas de la pestaña y marco de la tira.
+  - Las 18 crestas del horizonte se reconstruían y se trazaban con `strokePath` en cada cuadro.
+  - Cada cambio de un parámetro desde el host llegaba a su perilla por un mensaje asíncrono propio: con automatización, cientos de repintados por segundo.
+- **Cambios:**
+  - **Fondo en caché:** escritorio, cabecera, tarjetas de la pestaña visible y marco de la tira se dibujan una vez en una imagen a la escala física de la pantalla y se copian en cada repintado. Se invalida al cambiar de pestaña, de escala o el rango de teclas del ARP. Durante un cambio de tamaño se dibuja directo y la caché se rehace 300 ms después. El nombre del preset se dibuja encima, en vivo. FX y AUGURY separan su parte fija (`paintBackground`) de la que cambia.
+  - **Horizonte:** sin temporizador propio; avanza con el del editor (`tick()`), un repintado por cuadro. Las crestas se reconstruyen solo cuando llega una nueva (cada dos cuadros) o cambia el tamaño. Cada relleno termina en la base de la cresta siguiente. Las líneas son cintas rellenas (dos cadenas cuadráticas desplazadas por la normal) en vez de `strokePath`. Lo que queda fuera del área a repintar no se dibuja. En los cuadros impares solo se repinta el cielo (el sol y las aves). Tras 2 s de silencio repinta a 15 Hz.
+  - **Perillas, fader de nivel y cantidades de la matriz:** `PolledSliderAttachment` (copia de la lógica de `SliderParameterAttachment` de JUCE). Los cambios del host se recogen en el temporizador del editor a 30 Hz, junto con el horizonte; mover la perilla a mano escribe el parámetro al instante, como antes.
+- **Resultados** (hilo de mensajes / proceso sin el audio, % de un núcleo, Direct2D, tamaño real):
+
+| Caso | Antes | Ahora |
+|---|---|---|
+| En reposo | 10.5–11.3 % / 25–27 % | 3.9–4.3 % / ≈11 % |
+| Tocando un acorde | 13.5–14.8 % / 28–35 % | 8.4–9.8 % / 24–30 % |
+| Tocando + automatización de 4 parámetros | 33 % / 60 % | 15–16 % / 36–37 % |
+
+  - Todas las pestañas tocando: 8–13 % del hilo. Sin el horizonte el editor gasta 0.5–1.6 %: lo que queda es el horizonte animado.
+- **Descartado, medido:**
+  - Renderizado por software: menos CPU total del proceso, pero más en el hilo de mensajes al tamaño real. Se queda Direct2D.
+  - Dibujar el horizonte por software en una imagen: 38 % del hilo.
+  - Uniones en inglete, trazos combinados, rectas en vez de cuadráticas: sin mejora.
+- **Mismo aspecto:** capturas de todas las pestañas (`--snapshot`) contra las de antes: 0 píxeles distintos fuera del horizonte. En el horizonte, máximo 16/255 en 85 píxeles (cintas en vez de trazos). La captura vieja del navegador de presets tenía dos fallos de dibujo detrás del panel (una perilla sin aguja, un borde naranja en AMPLIFIER); la nueva no.
+- **Audio, sin cambios:** `--cpu-presets [segundos]` toca cada preset de fábrica con un acorde de 5 notas y da el CPU y el bloque más lento. Motor: ECO 5.3 %, GREAT 10.7 %. Presets con efectos del rack: mediana 12–14 % de un núcleo, el más pesado 27–31 %. Algún bloque aislado pasa del 100 % de su duración, pero en tres pasadas nunca el mismo preset (Afterglow, Nightfall, Unison Monster y Warehouse en la primera; ninguno en la segunda; Fuzz Rave Stab en la tercera): son interrupciones del sistema sobre un hilo de prueba de prioridad normal, no un camino del código.
+- **Comprobaciones:** 103 tests, `--check-skins`, `--check-augury`, `--check-augury-gui`, `--check-preset-clicks`, `--check-migration` y pluginval estricto.

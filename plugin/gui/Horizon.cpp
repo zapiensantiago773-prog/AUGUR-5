@@ -23,10 +23,7 @@ Horizon::Horizon (AudioTap& t, std::function<double()> sr) : tap (t), sampleRate
         pushLayer (f.data(), 0.3f);
     }
     std::copy (f.begin(), f.end(), smoothed.begin());
-    startTimerHz (30);
 }
-
-Horizon::~Horizon() { stopTimer(); }
 
 void Horizon::makeIdleFrame (float t, float* out) const
 {
@@ -113,14 +110,116 @@ void Horizon::analyse()
     }
 }
 
-void Horizon::timerCallback()
+void Horizon::tick()
 {
     analyse();
     const float level = juce::jlimit (0.0f, 1.0f, rms * 5.0f);
     flap += 0.16f + 0.42f * level;
-    if (++tick % 2 == 0) // a new ridge every other frame: the landscape flows into the distance
+    if (++frameCount % 2 == 0) // a new ridge every other frame: the landscape flows into the distance
+    {
         pushLayer (smoothed.data(), juce::jlimit (0.0f, 1.0f, rms * 4.0f + idleMix * 0.3f));
-    repaint();
+        repaint();
+    }
+    else if (silentFrames < 60)
+    {
+        // Between two ridges only the sky moves (the birds, the sun breathing with the level): the band down to the
+        // lowest the sun reaches is enough, and the ridges are drawn once per new ridge, not twice (D-063).
+        const float h = static_cast<float> (getHeight());
+        const float sunR = h * 0.21f; // the largest radius (level 1)
+        repaint (getLocalBounds().withBottom (juce::roundToInt (h * 0.47f + sunR * 0.58f) + 3));
+    }
+    // After two seconds of silence the idle landscape is drawn once per ridge only (15 Hz): it moves slowly, and the
+    // birds and the sun keep their speed (their time still advances every tick), so it looks the same for half the
+    // paints (each paint has a fixed cost; D-063).
+}
+
+// The ridge's chain of quadratics, its points moved by `offset` along the curve's normal (0 = the curve itself).
+// `forward` false walks it from the last point back to the first (the ribbon's second edge).
+void Horizon::addChain (juce::Path& path, const juce::Point<float>* pts, float offset, bool forward)
+{
+    const auto normalAt = [pts] (int a, int b) {
+        const auto d = pts[b] - pts[a];
+        const float len = std::sqrt (d.x * d.x + d.y * d.y);
+        return len > 0.0f ? juce::Point<float> (d.y / len, -d.x / len) : juce::Point<float> (0.0f, -1.0f);
+    };
+    const auto at = [&] (int i) { return pts[i] + normalAt (juce::jmax (0, i - 1), juce::jmin (points - 1, i + 1)) * offset; };
+    const auto mid = [&] (int i) { return (pts[i] + pts[i + 1]) * 0.5f + normalAt (i, i + 1) * offset; };
+    if (forward)
+    {
+        if (path.isEmpty())
+            path.startNewSubPath (at (0));
+        else
+            path.lineTo (at (0));
+        for (int i = 1; i < points - 1; ++i)
+            path.quadraticTo (at (i), mid (i));
+        path.lineTo (at (points - 1));
+    }
+    else
+    {
+        // The same segments in reverse: the last line, then each quadratic from its end back to its start.
+        path.lineTo (at (points - 1));
+        path.lineTo (mid (points - 2));
+        for (int i = points - 2; i >= 2; --i)
+            path.quadraticTo (at (i), mid (i - 1));
+        path.quadraticTo (at (1), at (0));
+    }
+}
+
+void Horizon::makeRibbon (juce::Path& ribbon, const juce::Point<float>* pts, float width)
+{
+    // A line of `width` as a filled band between two offset copies of the curve. The ridges' lines are thin and the
+    // curve smooth, so the band and a stroke of the same width cannot be told apart.
+    ribbon.clear();
+    addChain (ribbon, pts, width * 0.5f, true);
+    addChain (ribbon, pts, -width * 0.5f, false);
+    ribbon.closeSubPath();
+}
+
+void Horizon::buildRidges()
+{
+    ridgesHead = historyHead;
+    const auto b = getLocalBounds().toFloat();
+    const float w = b.getWidth(), h = b.getHeight();
+    const float horizon = b.getY() + h * 0.47f;
+    const auto baseOf = [&] (int k) {
+        const float t = static_cast<float> (k) / static_cast<float> (layers - 1);
+        return horizon + 5.0f + std::pow (t, 1.6f) * (h * 0.42f);
+    };
+    for (int k = 0; k < layers; ++k)
+    {
+        const int idx = (historyHead + 1 + k) % layers;
+        const float t = static_cast<float> (k) / static_cast<float> (layers - 1);
+        const auto& data = history[static_cast<size_t> (idx)];
+        const float depth = std::pow (t, 1.6f);
+        const float baseY = baseOf (k);
+        const float amp = h * (0.09f + 0.34f * depth);
+        const float xScale = 0.6f + 0.4f * t;
+        const float x0 = b.getCentreX() - w * 0.5f * xScale;
+        const float span = w * xScale;
+
+        std::array<juce::Point<float>, static_cast<size_t> (points)> pts;
+        for (int i = 0; i < points; ++i)
+            pts[static_cast<size_t> (i)] = { x0 + span * static_cast<float> (i) / static_cast<float> (points - 1), baseY - amp * data[static_cast<size_t> (i)] };
+
+        // The ridge: a quadratic chain through the midpoints, each point its control.
+        juce::Path ridge;
+        addChain (ridge, pts.data(), 0.0f, true);
+
+        if (k == layers - 1)
+            makeRibbon (frontGlow, pts.data(), 3.2f);
+        makeRibbon (ridgeInk[static_cast<size_t> (k)], pts.data(), k == layers - 1 ? 1.25f : 0.55f + 0.55f * t);
+
+        // Each ridge is filled only down to where the next, nearer one hides it: the nearer ridge is wider and its line
+        // never dips below its base, and its fill is all but opaque. The nearest is filled to the bottom. (Filled to
+        // the bottom, the 18 fills painted the lower half of the horizon 18 times.)
+        auto& fill = ridgeFills[static_cast<size_t> (k)];
+        fill = ridge;
+        const float floorY = k == layers - 1 ? b.getBottom() : juce::jmin (b.getBottom(), baseOf (k + 1) + 2.0f);
+        fill.lineTo (x0 + span, floorY);
+        fill.lineTo (x0, floorY);
+        fill.closeSubPath();
+        ridgeTop[static_cast<size_t> (k)] = baseY - amp;
+    }
 }
 
 void Horizon::paintBirds (juce::Graphics& g, juce::Rectangle<float> sky, float level) const
@@ -248,53 +347,31 @@ void Horizon::paint (juce::Graphics& g)
     }
 
     // Ridges, oldest (far, faint, narrow) to newest (near, inked, full width).
+    if (ridgesHead != historyHead)
+        buildRidges();
     for (int k = 0; k < layers; ++k)
     {
         const int idx = (historyHead + 1 + k) % layers;
         const float t = static_cast<float> (k) / static_cast<float> (layers - 1);
-        const auto& data = history[static_cast<size_t> (idx)];
-        const float depth = std::pow (t, 1.6f);
-        const float baseY = horizon + 5.0f + depth * (h * 0.42f);
-        const float amp = h * (0.09f + 0.34f * depth);
-        const float xScale = 0.6f + 0.4f * t;
-        const float x0 = b.getCentreX() - w * 0.5f * xScale;
-        const float span = w * xScale;
-
-        juce::Path ridge;
-        const auto pt = [&] (int i) {
-            return juce::Point<float> (x0 + span * static_cast<float> (i) / static_cast<float> (points - 1), baseY - amp * data[static_cast<size_t> (i)]);
-        };
-        ridge.startNewSubPath (pt (0));
-        for (int i = 1; i < points - 1; ++i)
-        {
-            const auto p = pt (i), q = pt (i + 1);
-            ridge.quadraticTo (p, (p + q) * 0.5f);
-        }
-        ridge.lineTo (pt (points - 1));
-
-        juce::Path fill (ridge);
-        fill.lineTo (x0 + span, b.getBottom());
-        fill.lineTo (x0, b.getBottom());
-        fill.closeSubPath();
-        g.setGradientFill (juce::ColourGradient (colours::ridge, 0.0f, baseY - amp, colours::groundLow, 0.0f, b.getBottom(), false));
-        g.fillPath (fill);
+        if (! g.clipRegionIntersects (ridgeFills[static_cast<size_t> (k)].getBounds().expanded (2.0f).getSmallestIntegerContainer()))
+            continue; // a sky-only frame: this ridge lies below it
+        g.setGradientFill (juce::ColourGradient (colours::ridge, 0.0f, ridgeTop[static_cast<size_t> (k)], colours::groundLow, 0.0f, b.getBottom(), false));
+        g.fillPath (ridgeFills[static_cast<size_t> (k)]);
 
         const float lvl = historyLevel[static_cast<size_t> (idx)];
         if (k == layers - 1)
         {
             g.setColour (colours::accent.withAlpha (0.18f * (0.4f + lvl)));
-            g.strokePath (ridge, juce::PathStrokeType (3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.fillPath (frontGlow);
             g.setColour (colours::accent.withAlpha (0.92f));
-            g.strokePath (ridge, juce::PathStrokeType (1.25f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
         else
-        {
             g.setColour (colours::ink.withAlpha (0.08f + 0.55f * t * t + 0.1f * lvl * t));
-            g.strokePath (ridge, juce::PathStrokeType (0.55f + 0.55f * t, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        }
+        g.fillPath (ridgeInk[static_cast<size_t> (k)]);
     }
 
-    paintScale (g, b.reduced (4.0f, 2.0f));
+    if (g.clipRegionIntersects (b.withTop (b.getBottom() - 24.0f).getSmallestIntegerContainer()))
+        paintScale (g, b.reduced (4.0f, 2.0f));
 
     // Soft side fades into the white strip, and a hairline frame.
     const auto edge = colours::panelTop;

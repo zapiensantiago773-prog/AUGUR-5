@@ -82,18 +82,13 @@ private:
     std::vector<std::unique_ptr<juce::Component>>& owned;
 };
 
-// One tab: the area between the header and the performance strip, painted in canvas coordinates.
+// One tab: the area between the header and the performance strip. Its cards are drawn by the canvas, in canvas
+// coordinates, into the canvas's cached background (the page itself paints nothing).
 class Page final : public juce::Component
 {
 public:
     static constexpr int top = 106, height = 650;
     std::function<void (juce::Graphics&)> painter;
-    void paint (juce::Graphics& g) override
-    {
-        g.addTransform (juce::AffineTransform::translation (0.0f, -static_cast<float> (top)));
-        if (painter)
-            painter (g);
-    }
 };
 
 // The FX page's view of the processor.
@@ -467,6 +462,15 @@ public:
 
     void poll()
     {
+        if (cachePending && juce::Time::getMillisecondCounter() - lastResizeMs >= 300)
+        {
+            cachePending = false;
+            repaint(); // the size has settled: cache the background at the new size
+        }
+        // Knobs follow the host's automation, and the horizon moves, on this timer too: everything that moves is drawn
+        // in one paint per tick.
+        PolledSliderAttachment::pollAll();
+        horizon->tick();
         // A synced LFO plays its NOTE; the RATE knob waits (and the other way round).
         for (const auto& pair : syncPairs)
         {
@@ -514,7 +518,62 @@ public:
             onPresetNameClicked();
     }
 
+    // A size change (the window being dragged): the background is drawn directly until the size has settled, then
+    // cached again (poll), so a resize does not rebuild the cache on every step.
+    void noteResized() { lastResizeMs = juce::Time::getMillisecondCounter(); }
+
+    // Something drawn in the cached background changed (the ARP keyboard's range).
+    void invalidateBackground()
+    {
+        backgroundCache = {};
+        repaint();
+    }
+
     void paint (juce::Graphics& g) override
+    {
+        // Everything that does not move (the desk, the header, the cards of the visible tab, the performance strip's
+        // frame) is drawn once into an image at the screen's pixel density and then only copied: a knob, an LED or the
+        // horizon repainting used to redraw every card under it, with its shadows and captions (D-063).
+        auto& context = g.getInternalContext();
+        const float pixels = context.getPhysicalPixelScaleFactor();
+        const bool software = dynamic_cast<juce::LowLevelGraphicsSoftwareRenderer*> (&context) != nullptr;
+        const bool valid = backgroundCache.isValid() && cacheScale == pixels && cacheTab == current && cacheSoftware == software;
+        if (! valid)
+        {
+            const bool resizing = backgroundCache.isValid() && cacheScale != pixels
+                                  && juce::Time::getMillisecondCounter() - lastResizeMs < 300;
+            if (resizing)
+            {
+                paintBackground (g);
+                paintPresetName (g);
+                cachePending = true;
+                return;
+            }
+            const int w = juce::roundToInt (static_cast<float> (getWidth()) * pixels), h = juce::roundToInt (static_cast<float> (getHeight()) * pixels);
+            backgroundCache = software ? juce::Image (juce::SoftwareImageType().create (juce::Image::ARGB, w, h, false))
+                                       : juce::Image (juce::NativeImageType().create (juce::Image::ARGB, w, h, false));
+            {
+                juce::Graphics cg (backgroundCache);
+                cg.addTransform (juce::AffineTransform::scale (pixels));
+                paintBackground (cg);
+            }
+            cacheScale = pixels;
+            cacheTab = current;
+            cacheSoftware = software;
+        }
+        g.drawImageTransformed (backgroundCache, juce::AffineTransform::scale (1.0f / pixels), false);
+        paintPresetName (g);
+    }
+
+    void paintPresetName (juce::Graphics& g) const
+    {
+        const auto box = presetBox();
+        if (g.clipRegionIntersects (box.toNearestInt()))
+            drawTracked (g, presetName ? presetName() : shownPreset, box.reduced (40.0f, 0.0f), Fonts::jost (14.0f, false, 0.04f), colours::text,
+                         juce::Justification::centred);
+    }
+
+    void paintBackground (juce::Graphics& g)
     {
         const float w = static_cast<float> (getWidth()), h = static_cast<float> (getHeight());
         g.setGradientFill (juce::ColourGradient (colours::deskTop, 0.0f, 0.0f, colours::background, 0.0f, h, false));
@@ -530,8 +589,6 @@ public:
         g.fillRoundedRectangle (box, 7.0f);
         g.setColour (colours::panelBorder);
         g.drawRoundedRectangle (box.reduced (0.5f), 7.0f, 1.0f);
-        drawTracked (g, presetName ? presetName() : shownPreset, box.reduced (40.0f, 0.0f), Fonts::jost (14.0f, false, 0.04f), colours::text,
-                     juce::Justification::centred);
         drawTracked (g, "PRESET", { box.getX(), 78.0f, box.getWidth(), 11.0f }, Fonts::jost (8.0f, false, 0.3f), colours::caption, juce::Justification::centred);
         // The maker, in the header's corner as on MANTIS-37 and PYTHIA 32.
         g.setColour (colours::panelBorder);
@@ -567,6 +624,22 @@ public:
         // Footer
         drawTracked (g, "ANALOG SOUL  /  DIGITAL PRECISION", { 52.0f, 996.0f, 400.0f, 18.0f }, Fonts::jost (8.5f, false, 0.3f), colours::caption,
                      juce::Justification::centredLeft);
+
+        // The visible tab's cards (drawn in canvas coordinates).
+        if (current < static_cast<int> (pages.size()))
+        {
+            if (const auto& painter = pages[static_cast<size_t> (current)]->painter)
+                painter (g);
+        }
+        else
+        {
+            juce::Graphics::ScopedSaveState saved (g);
+            g.addTransform (juce::AffineTransform::translation (0.0f, static_cast<float> (Page::top)));
+            if (current == 4)
+                fxPage->paintBackground (g);
+            else
+                auguryPage->paintBackground (g);
+        }
     }
 
 private:
@@ -575,7 +648,7 @@ private:
     void shiftKeys (int delta)
     {
         keys->setLowestOctave (keys->getLowestOctave() + delta);
-        pages[2]->repaint();
+        invalidateBackground(); // the range label is part of the ARP page's cards
     }
 
     APVTS& state;
@@ -602,6 +675,11 @@ private:
     Horizon* horizon = nullptr;
     juce::String shownPreset;
     DeskPatternCache deskPattern;
+    juce::Image backgroundCache;
+    float cacheScale = 0.0f;
+    int cacheTab = -1;
+    bool cacheSoftware = false, cachePending = false;
+    juce::uint32 lastResizeMs = 0;
 };
 
 } // namespace augur5::ui
@@ -787,6 +865,7 @@ void Augur5Editor::paint (juce::Graphics& g)
 
 void Augur5Editor::resized()
 {
+    canvas->noteResized();
     const float scale = static_cast<float> (getWidth()) / designWidth;
     canvas->setTransform (juce::AffineTransform::scale (scale));
     canvas->setBounds (0, 0, designWidth, designHeight);

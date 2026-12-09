@@ -261,17 +261,28 @@ void AuguryPage::poll()
     pad->poll();
 }
 
-void AuguryPage::paint (juce::Graphics& g)
+void AuguryPage::paintBackground (juce::Graphics& g) const
 {
     drawSection (g, { 52.0f, 10.0f, 760.0f, 632.0f }, "MORPH", colours::accent);
     drawTracked (g, u8 ("drag the bird: the four corner sounds blend by their distance  \xc2\xb7  switches follow the nearest corner"),
                  { 200.0f, 24.0f, 598.0f, 16.0f }, Fonts::jost (9.5f, false, 0.05f), colours::caption, juce::Justification::centredRight);
-
-    // Corners
     drawSection (g, { 824.0f, 10.0f, 660.0f, 296.0f }, "CORNERS", colours::slate);
+    drawSection (g, { 824.0f, 318.0f, 660.0f, 324.0f }, "OMEN", colours::accent);
+    drawNote (g, "A reproducible variation of the sound on the panel: every unlocked group drifts by a seeded random walk "
+                 "whose size is AMOUNT. Locked groups stay exactly as they are. Each omen is numbered; UNDO returns to the sound before it.",
+              { 840.0f, 368.0f, 628.0f, 48.0f });
+    drawCaption (g, "AMOUNT", 840.0f, 444.0f, 90.0f, colours::captionLight);
+    drawCaption (g, "LOCKED GROUPS", 840.0f, 488.0f, 200.0f, colours::captionLight);
+}
+
+void AuguryPage::paint (juce::Graphics& g)
+{
+    // Only what changes is drawn here, and only where it is asked for (the morph pad repaints under the hand).
     for (int c = 0; c < AuguryModel::numCorners; ++c)
     {
         const float y = 60.0f + 58.0f * static_cast<float> (c);
+        if (! g.clipRegionIntersects (juce::Rectangle<int> (840, static_cast<int> (y), 628, 42)))
+            continue;
         const bool filled = model.isFilled (c);
         g.setColour (colours::subPanel);
         g.fillRoundedRectangle (840.0f, y, 628.0f, 42.0f, 6.0f);
@@ -289,15 +300,10 @@ void AuguryPage::paint (juce::Graphics& g)
     }
 
     // Omen
-    drawSection (g, { 824.0f, 318.0f, 660.0f, 324.0f }, "OMEN", colours::accent);
-    drawNote (g, "A reproducible variation of the sound on the panel: every unlocked group drifts by a seeded random walk "
-                 "whose size is AMOUNT. Locked groups stay exactly as they are. Each omen is numbered; UNDO returns to the sound before it.",
-              { 840.0f, 368.0f, 628.0f, 48.0f });
-    drawCaption (g, "AMOUNT", 840.0f, 444.0f, 90.0f, colours::captionLight);
-    drawTracked (g, juce::String (juce::roundToInt (amount.getValue() * 100.0)) + " %", { 1352.0f, 440.0f, 116.0f, 20.0f }, Fonts::mono (10.0f),
-                 lit (colours::accent, 0.2f), juce::Justification::centredLeft);
-    drawCaption (g, "LOCKED GROUPS", 840.0f, 488.0f, 200.0f, colours::captionLight);
-    if (shownSeed.isNotEmpty())
+    if (g.clipRegionIntersects ({ 1352, 440, 116, 20 }))
+        drawTracked (g, juce::String (juce::roundToInt (amount.getValue() * 100.0)) + " %", { 1352.0f, 440.0f, 116.0f, 20.0f }, Fonts::mono (10.0f),
+                     lit (colours::accent, 0.2f), juce::Justification::centredLeft);
+    if (shownSeed.isNotEmpty() && g.clipRegionIntersects ({ 1160, 594, 308, 34 }))
         drawTracked (g, u8 ("OMEN  \xe2\x84\x96 ") + shownSeed, { 1160.0f, 594.0f, 308.0f, 34.0f }, Fonts::light (17.0f, 0.2f), colours::title,
                      juce::Justification::centredRight);
 }

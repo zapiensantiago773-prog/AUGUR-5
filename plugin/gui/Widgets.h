@@ -13,6 +13,34 @@ namespace augur5::ui
 using APVTS = juce::AudioProcessorValueTreeState;
 
 //==============================================================================
+// A slider bound to a parameter exactly like APVTS::SliderAttachment (same range, text, double-click default, undo
+// gestures), except that changes coming from the host reach the slider on the editor's 30 Hz timer (pollAll), not
+// as they happen: automation can move a parameter on every audio block, and each knob then repainted up to 60 times
+// a second on its own, outside the editor's frame (measured with four automated knobs: a third of the message thread,
+// which Ableton Live's interface shares; D-063). The hand's own changes still go to the parameter at once.
+class PolledSliderAttachment final : private juce::Slider::Listener
+{
+public:
+    PolledSliderAttachment (APVTS& state, const juce::String& paramId, juce::Slider& slider);
+    ~PolledSliderAttachment() override;
+
+    // Every live attachment takes the latest value its parameter received (message thread; the editors' timer).
+    static void pollAll();
+
+private:
+    void poll();
+    void received (float newValue);
+    void sliderValueChanged (juce::Slider*) override;
+    void sliderDragStarted (juce::Slider*) override { attachment.beginGesture(); }
+    void sliderDragEnded (juce::Slider*) override { attachment.endGesture(); }
+
+    juce::Slider& slider;
+    juce::ParameterAttachment attachment;
+    float pending = 0.0f;
+    bool hasPending = false, constructing = true, ignoreCallbacks = false;
+};
+
+//==============================================================================
 // Rotary knob: body diameter = size, bounds (size + 60) x (size + 42). The label sits under it; while the mouse
 // is over the knob or it is being turned, the label shows the exact value ("1.20 kHz", "45 %", "-6.0 dB").
 // Drag vertically; Shift = fine; double-click = default. `colour` = value arc (bipolar ranges fill from the centre).
@@ -44,7 +72,7 @@ private:
     juce::RangedAudioParameter* param = nullptr;
     int size;
     juce::Colour colour;
-    std::unique_ptr<APVTS::SliderAttachment> attachment;
+    std::unique_ptr<PolledSliderAttachment> attachment;
 };
 
 //==============================================================================
@@ -214,7 +242,7 @@ public:
 private:
     juce::Slider slider;
     juce::String label;
-    std::unique_ptr<APVTS::SliderAttachment> attachment;
+    std::unique_ptr<PolledSliderAttachment> attachment;
 };
 
 class VoiceCounter final : public juce::Component, public juce::SettableTooltipClient
@@ -251,7 +279,7 @@ private:
     juce::ComboBox source, dest;
     juce::Slider amount;
     std::unique_ptr<APVTS::ComboBoxAttachment> srcAttachment, dstAttachment;
-    std::unique_ptr<APVTS::SliderAttachment> amtAttachment;
+    std::unique_ptr<PolledSliderAttachment> amtAttachment;
 };
 
 //==============================================================================
