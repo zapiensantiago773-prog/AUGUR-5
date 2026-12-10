@@ -2,13 +2,17 @@
 //   augur_spatial_check --check-layout report.txt                every tab in every theme: text over text or over a
 //                                                                 control, squeezed or clipped text, too little room,
 //                                                                 too near a section's edge. Exit code = issues.
-//   augur_spatial_check --snapshot out.png <theme 0-2> <scale> [tab]   a picture after 1 s of the chord
+//   augur_spatial_check --snapshot out.png <theme 0-2> <scale> [tab] [demo]   a picture after 1 s of the chord; demo:
+//                                                                 the arpeggiator on and routes in the matrix
 //   augur_spatial_check --bench report.txt <scale>               milliseconds per frame: the whole canvas, the horizon
 //                                                                 (its own thread in the plugin) and the rest
+//   augur_spatial_check --bench-page report.txt <scale> <tab> [native]   each control of a page on its own, demo running:
+//                                                                 what a frame costs where only the moving ones repaint
 
 #include "PluginProcessor.h"
 #include "spatial/SpatialEditor.h"
 
+#include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <typeinfo>
@@ -25,11 +29,31 @@ struct Rig
     juce::AudioBuffer<float> buffer { 2, 512 };
     double samples = 0.0, nextTick = 0.0;
 
-    explicit Rig (ThemeId id)
+    explicit Rig (ThemeId id, bool demo = false)
     {
         setTheme (id);
         processor.setPlayConfigDetails (0, 2, 48000.0, 512);
         processor.prepareToPlay (48000.0, 512);
+        if (demo)
+        {
+            // The MOD and ARP pages with something to show: the arpeggiator running over the chord, LFO 2 free, and
+            // routes of both signs in the matrix (slot 7 one that cannot act: velocity on the one LFO's rate).
+            auto& state = processor.getParameters();
+            const auto set = [&state] (const juce::String& id, float value) {
+                auto* p = state.getParameter (id);
+                p->setValueNotifyingHost (p->convertTo0to1 (value));
+            };
+            set ("arp_on", 1.0f);
+            set ("arp_mode", 2.0f);
+            set ("arp_oct", 2.0f);
+            set ("arp_gate", 0.6f);
+            set ("arp_swing", 0.15f);
+            set ("lfo2_retrig", 0.0f);
+            const float amounts[8] { 0.6f, -0.4f, 0.0f, 0.3f, 0.8f, -0.25f, 0.5f, 0.0f };
+            for (int slot = 1; slot <= 8; ++slot)
+                set ("mm" + juce::String (slot) + "_amt", amounts[slot - 1]);
+            set ("mm7_dst", 7.0f);
+        }
         canvas = std::make_unique<Canvas> (processor);
         juce::MidiBuffer midi;
         for (int note : { 48, 52, 55, 60, 64 })
@@ -89,10 +113,10 @@ int runCheck (const juce::String& outPath)
 }
 
 // tab -1: the horizon screen alone (its pixels at the scale).
-int runSnapshot (const juce::String& path, int themeIndex, float scale, int tab)
+int runSnapshot (const juce::String& path, int themeIndex, float scale, int tab, bool demo)
 {
     // Built in WHITE, then switched (as a user does): the picture shows that the controls follow the theme.
-    Rig rig (ThemeId::white);
+    Rig rig (ThemeId::white, demo);
     setTheme (static_cast<ThemeId> (juce::jlimit (0, numThemes - 1, themeIndex)));
     rig.canvas->themeChanged();
     rig.canvas->showTab (juce::jmax (0, tab));
@@ -106,6 +130,64 @@ int runSnapshot (const juce::String& path, int themeIndex, float scale, int tab)
     const bool ok = out.openedOk() && png.writeImageToStream (img, out);
     std::cout << (ok ? "wrote " : "FAILED ") << file.getFullPathName() << std::endl;
     return ok ? 0 : 1;
+}
+
+// Each control of a page on its own, per frame, the demo playing (arpeggio, routes): in a window only the controls that
+// changed repaint, so a frame costs the sum of the moving ones. Software renderer (slower than the host's Direct2D).
+int runBenchPage (const juce::String& outPath, float scale, int tab, bool native)
+{
+    const std::unique_ptr<juce::ImageType> imageType = native ? std::unique_ptr<juce::ImageType> (new juce::NativeImageType())
+                                                             : std::unique_ptr<juce::ImageType> (new juce::SoftwareImageType());
+    juce::String text;
+    for (int th = 0; th < numThemes; ++th)
+    {
+        Rig rig (static_cast<ThemeId> (th), true);
+        rig.canvas->showTab (tab);
+        rig.run (0.5);
+        juce::Component* page = nullptr;
+        for (auto* c : rig.canvas->getChildren())
+            if (c->isVisible() && c->getWidth() == Canvas::width && c->getHeight() == Canvas::height)
+                page = c;
+        if (page == nullptr)
+            return 1;
+        struct Cost
+        {
+            juce::String name;
+            double total = 0.0, worst = 0.0;
+        };
+        std::vector<Cost> costs (static_cast<size_t> (page->getNumChildComponents()));
+        constexpr int frames = 90;
+        for (int f = 0; f < frames; ++f)
+        {
+            rig.run (1.0 / 30.0);
+            for (int i = 0; i < page->getNumChildComponents(); ++i)
+            {
+                auto* c = page->getChildComponent (i);
+                juce::Image img (juce::Image::ARGB, juce::jmax (1, juce::roundToInt (c->getWidth() * scale)), juce::jmax (1, juce::roundToInt (c->getHeight() * scale)),
+                                 true, *imageType);
+                const auto t0 = juce::Time::getHighResolutionTicks();
+                {
+                    // Timed to the end of the context: a native renderer submits its work there.
+                    juce::Graphics g (img);
+                    g.addTransform (juce::AffineTransform::scale (scale));
+                    c->paintEntireComponent (g, false);
+                }
+                const double ms = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0) * 1000.0;
+                auto& cost = costs[static_cast<size_t> (i)];
+                cost.name = juce::String (typeid (*c).name()).fromLastOccurrenceOf (":", false, false) + " " + c->getBounds().toString();
+                cost.total += ms;
+                cost.worst = juce::jmax (cost.worst, ms);
+            }
+        }
+        std::sort (costs.begin(), costs.end(), [] (const Cost& a, const Cost& b) { return a.total > b.total; });
+        text << (native ? "native, " : "software, ") << themeName (static_cast<ThemeId> (th)) << ", tab " << tab << " at " << juce::String (scale, 2)
+             << "x, ms per paint (mean / worst):\n";
+        for (size_t i = 0; i < juce::jmin<size_t> (8, costs.size()); ++i)
+            text << "  " << costs[i].name << ": " << juce::String (costs[i].total / frames, 3) << " / " << juce::String (costs[i].worst, 3) << "\n";
+    }
+    juce::File (juce::File::getCurrentWorkingDirectory().getChildFile (outPath)).appendText (text);
+    std::cout << text;
+    return 0;
 }
 
 // The cost of a frame at a pixel scale, all of the canvas repainted (the worst case: in a host only what changed
@@ -283,13 +365,16 @@ int main (int argc, char** argv)
     if (args.size() >= 1 && args[0] == "--check-layout")
         return runCheck (args.size() >= 2 ? args[1] : juce::String ("spatial_layout.txt"));
     if (args.size() >= 4 && args[0] == "--snapshot")
-        return runSnapshot (args[1], args[2].getIntValue(), static_cast<float> (args[3].getDoubleValue()), args.size() >= 5 ? args[4].getIntValue() : 0);
+        return runSnapshot (args[1], args[2].getIntValue(), static_cast<float> (args[3].getDoubleValue()), args.size() >= 5 ? args[4].getIntValue() : 0,
+                            args.contains ("demo"));
     if (args.size() >= 4 && args[0] == "--profile")
         return runProfile (args[1], static_cast<float> (args[2].getDoubleValue()), args[3].getIntValue(), args.contains ("native"));
     if (args.size() >= 3 && args[0] == "--upload")
         return runUploadBench (args[1].getIntValue(), args[2].getIntValue());
+    if (args.size() >= 4 && args[0] == "--bench-page")
+        return runBenchPage (args[1], static_cast<float> (args[2].getDoubleValue()), args[3].getIntValue(), args.contains ("native"));
     if (args.size() >= 3 && args[0] == "--bench")
         return runBench (args[1], static_cast<float> (args[2].getDoubleValue()));
-    std::cout << "usage: augur_spatial_check --check-layout report.txt | --snapshot out.png theme scale [tab] | --bench report.txt scale" << std::endl;
+    std::cout << "usage: augur_spatial_check --check-layout report.txt | --snapshot out.png theme scale [tab] [demo] | --bench report.txt scale" << std::endl;
     return 2;
 }

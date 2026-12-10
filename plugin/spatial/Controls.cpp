@@ -18,6 +18,9 @@ juce::Path iconPath (Key::Icon icon)
         case Key::Icon::triangle: return juce::Drawable::parseSVGPath ("M2 12 L7 2 L12 12 L17 2 L22 12");
         case Key::Icon::square: return juce::Drawable::parseSVGPath ("M2 12 L2 2 L12 2 L12 12 L22 12 L22 2");
         case Key::Icon::sampleHold: return juce::Drawable::parseSVGPath ("M2 10 L6 10 L6 4 L11 4 L11 12 L16 12 L16 6 L22 6");
+        case Key::Icon::sine: return juce::Drawable::parseSVGPath ("M2 7 C4.5 0.5 9.5 0.5 12 7 C14.5 13.5 19.5 13.5 22 7");
+        case Key::Icon::sawDown: return juce::Drawable::parseSVGPath ("M2 2 L12 12 L12 2 L22 12");
+        case Key::Icon::smooth: return juce::Drawable::parseSVGPath ("M2 9 C5 9 6 3 9 3 C12 3 12 12 15.5 12 C19 12 19 6 22 6");
         case Key::Icon::none: break;
     }
     return {};
@@ -662,6 +665,146 @@ void Choice::animate (float)
             setAlpha (1.0f - 0.55f * dim);
         }
     }
+}
+
+//==============================================================================
+// AmountBar
+
+AmountBar::AmountBar (APVTS& state, const juce::String& paramId) : link (state, paramId)
+{
+    shown.snap (link.normalised());
+    baseTip = link.name();
+    setTooltip (baseTip);
+    setRepaintsOnMouseActivity (false);
+    setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+}
+
+juce::Rectangle<float> AmountBar::groove() const
+{
+    const auto r = getLocalBounds().toFloat().withTrimmedRight (readoutWidth + 8.0f);
+    return r.withSizeKeepingCentre (r.getWidth(), 14.0f);
+}
+
+void AmountBar::paint (juce::Graphics& g)
+{
+    LayoutScope scope (this, "amount " + baseTip);
+    const auto& t = theme();
+    const auto track = groove();
+    recordShape (track);
+    drawWell (g, track, 7.0f);
+    const float v = shown.value * 2.0f - 1.0f; // -1..1
+    const auto inner = track.reduced (3.0f);
+    const float cx = inner.getCentreX();
+    const float x = cx + v * inner.getWidth() * 0.5f;
+    const auto accent = ! isActive ? t.grey : (v >= 0.0f ? t.orange : t.cobalt);
+    const float mag = std::abs (v);
+
+    // The centre mark, then the light from it to the value (inside the groove only).
+    g.setColour (t.caption.withAlpha (0.55f));
+    g.fillRect (cx - 0.5f, track.getY() + 2.0f, 1.0f, track.getHeight() - 4.0f);
+    if (mag > 0.002f)
+    {
+        juce::Graphics::ScopedSaveState s (g);
+        juce::Path shape;
+        shape.addRoundedRectangle (track.reduced (1.0f), 6.0f);
+        g.reduceClipRegion (shape);
+        const juce::Rectangle<float> fill (juce::jmin (cx, x), inner.getY(), std::abs (x - cx), inner.getHeight());
+        g.setGradientFill (juce::ColourGradient (accent.brighter (0.25f).withAlpha (isActive ? 0.95f : 0.45f), 0.0f, fill.getY(),
+                                                 accent.withAlpha (isActive ? 0.95f : 0.45f), 0.0f, fill.getBottom(), false));
+        g.fillRoundedRectangle (fill, 4.0f);
+        if (isActive)
+            drawGlow (g, { x, track.getCentreY() }, 12.0f, accent, (t.dark ? 0.7f : 0.45f) * (0.4f + 0.6f * mag));
+    }
+    // The cap: a small lit bar at the value.
+    const juce::Rectangle<float> cap (x - 2.0f, track.getY() - 2.0f, 4.0f, track.getHeight() + 4.0f);
+    g.setColour (t.dark ? emissive (accent) : accent.darker (0.15f));
+    g.fillRoundedRectangle (cap, 2.0f);
+    g.setColour (juce::Colours::white.withAlpha (t.dark ? 0.7f : 0.85f));
+    g.fillRoundedRectangle (cap.reduced (1.2f, 3.0f), 0.8f);
+    if (hover.value > 0.01f)
+    {
+        g.setColour (accent.withAlpha (0.45f * hover.value));
+        g.drawRoundedRectangle (track.expanded (1.2f), 8.0f, 1.2f);
+    }
+
+    // The value.
+    const int pct = juce::roundToInt (v * 100.0f);
+    const auto text = (pct > 0 ? "+" : "") + juce::String (pct) + " %";
+    const juce::Rectangle<float> readout (static_cast<float> (getWidth()) - readoutWidth, 0.0f, readoutWidth, static_cast<float> (getHeight()));
+    const auto ink = pct == 0 || ! isActive ? t.caption : (t.dark ? emissive (accent) : accent.darker (0.38f));
+    drawText (g, text, readout, Fonts::mono (10.0f), ink, juce::Justification::centredRight);
+    if (! isActive && pct != 0)
+    {
+        // Struck through: this route does nothing (the tooltip says why).
+        const float w = textWidth (Fonts::mono (10.0f), text);
+        g.setColour (t.caption);
+        g.fillRect (readout.getRight() - w - 1.0f, readout.getCentreY(), w + 2.0f, 1.0f);
+    }
+}
+
+void AmountBar::mouseEnter (const juce::MouseEvent&) { hover.target = 1.0f; }
+
+void AmountBar::mouseExit (const juce::MouseEvent&)
+{
+    if (! dragging)
+        hover.target = 0.0f;
+}
+
+void AmountBar::mouseDown (const juce::MouseEvent&)
+{
+    dragging = true;
+    dragStart = link.normalised();
+    link.begin();
+}
+
+void AmountBar::mouseDrag (const juce::MouseEvent& e)
+{
+    // The whole range across the groove (Shift: a sixth of it), from where the value was: no jump on the click.
+    const float span = groove().getWidth() * (e.mods.isShiftDown() ? 6.0f : 1.0f);
+    link.set (dragStart + static_cast<float> (e.getDistanceFromDragStartX()) / juce::jmax (1.0f, span));
+    shown.snap (link.normalised());
+    repaint();
+}
+
+void AmountBar::mouseUp (const juce::MouseEvent&)
+{
+    dragging = false;
+    link.end();
+    if (! isMouseOver())
+        hover.target = 0.0f;
+}
+
+void AmountBar::mouseDoubleClick (const juce::MouseEvent&) { link.setOnce (link.defaultNormalised()); }
+
+void AmountBar::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    link.setOnce (link.normalised() + (w.deltaX != 0.0f ? w.deltaX : w.deltaY) * (e.mods.isShiftDown() ? 0.005f : 0.025f));
+}
+
+void AmountBar::animate (float dt)
+{
+    bool changed = hover.moving();
+    hover.step (dt, 0.16f);
+    if (! dragging)
+    {
+        shown.target = link.normalised();
+        if (reducedMotion)
+            shown.snap (shown.target);
+        if (shown.moving())
+        {
+            shown.step (dt, 0.32f);
+            changed = true;
+        }
+    }
+    const bool nowActive = ! active || active();
+    if (nowActive != isActive)
+    {
+        isActive = nowActive;
+        setTooltip (isActive ? baseTip : baseTip + ": no effect. " + inactiveReason);
+        changed = true;
+    }
+    if (changed)
+        repaint();
 }
 
 //==============================================================================

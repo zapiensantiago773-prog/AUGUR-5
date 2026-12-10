@@ -1,6 +1,7 @@
 #include "SpatialEditor.h"
 
 #include "../Parameters.h"
+#include "Engine/SynthParams.h"
 #include "Util/MidiValues.h"
 
 #include <algorithm>
@@ -59,7 +60,8 @@ void refreshLook (juce::LookAndFeel_V4& look)
 // Canvas
 
 Canvas::Canvas (Augur5Processor& p)
-    : proc (p), state (p.getParameters()), lfoWave (state, P::lfo_wave), lfoSync (state, P::lfo_sync), voiceCount (state, P::voice_count)
+    : proc (p), state (p.getParameters()), lfoWave (state, P::lfo_wave), lfoSync (state, P::lfo_sync), lfo2Wave (state, P::lfo2_wave),
+      lfo2Sync (state, P::lfo2_sync), voiceCount (state, P::voice_count)
 {
     setSize (width, height);
     setOpaque (true);
@@ -72,12 +74,21 @@ Canvas::Canvas (Augur5Processor& p)
     }
     buildHeader();
     buildMain();
+    buildMod();
+    buildArp();
+    buildVoice();
     buildStrip();
     buildFooter();
     showTab (0);
     const auto logPath = juce::SystemStats::getEnvironmentVariable ("AUGUR_SPATIAL_FRAMES", {});
     if (juce::File::isAbsolutePath (logPath))
+    {
         frameLog = juce::File (logPath);
+        // Measurement only: AUGUR_SPATIAL_TAB=<n> opens that page, so every page can be timed in a real window.
+        const auto openTab = juce::SystemStats::getEnvironmentVariable ("AUGUR_SPATIAL_TAB", {});
+        if (openTab.containsOnly ("0123456789") && openTab.isNotEmpty())
+            showTab (juce::jlimit (0, numTabs - 1, openTab.getIntValue()));
+    }
 }
 
 Canvas::~Canvas()
@@ -265,7 +276,8 @@ void Canvas::buildMain()
             for (int k = 0; k < 4; ++k)
                 knob (page, ids[static_cast<size_t> (e)][static_cast<size_t> (k)], labels[k], 32,
                       juce::roundToInt (static_cast<float> (x0) + 42.75f + 57.5f * static_cast<float> (k)), 652, colour, false, 56.0f);
-            add (page, std::make_unique<EnvelopeScreen> (state, ids[static_cast<size_t> (e)], colour, e == 0, live), { x0 + 14, 506, 230, 94 });
+            add (page, std::make_unique<EnvelopeScreen> (state, ids[static_cast<size_t> (e)], colour, e == 0 ? "FILTER" : "AMP", live),
+                 { x0 + 14, 506, 230, 94 });
         }
     }
 
@@ -279,6 +291,121 @@ void Canvas::buildMain()
     knob (page, P::voice_spread, "SPREAD", 36, 1434, 512, cobalt, false, 72.0f);
     knob (page, P::voice_pan, "PAN", 36, 1434, 598, cobalt, true, 72.0f);
     key (page, P::spread_mode, "BY VOICE", 1397, 670, 74, cobalt)->setTooltip ("Spread Mode: off keeps the image centred, on spreads the voices");
+}
+
+void Canvas::buildMod()
+{
+    auto& page = *pages[1];
+    const auto& t = theme();
+
+    // ============================================================ matrix: SOURCE -> DESTINATION, AMOUNT
+    for (int slot = 1; slot <= P::kNumMatrixSlots; ++slot)
+    {
+        const int y = 182 + 38 * (slot - 1);
+        choice (page, P::mmSrc (slot), 96, y, 220, t.orange);
+        choice (page, P::mmDst (slot), 352, y, 220, t.cobalt);
+        auto* amount = add (page, std::make_unique<AmountBar> (state, P::mmAmt (slot)), { 590, y, 306, 28 });
+        ParamLink src (state, P::mmSrc (slot)), dst (state, P::mmDst (slot));
+        // The engine's own rule: one LFO for all voices, so its rate follows only the global sources.
+        amount->active = [src, dst] {
+            return augur::isMatrixRouteActive (static_cast<augur::ModSource> (src.index()), static_cast<augur::ModDest> (dst.index()));
+        };
+        amount->inactiveReason = "LFO RATE follows only MOD WHEEL and AFTERTOUCH (one LFO for all voices).";
+    }
+
+    // ============================================================ LFO 2: wave keys, rate or note, the screen
+    {
+        const Key::Icon icons[7] { Key::Icon::sine, Key::Icon::triangle, Key::Icon::saw, Key::Icon::sawDown, Key::Icon::square, Key::Icon::sampleHold,
+                                   Key::Icon::smooth };
+        const char* tips[7] { "LFO 2 sine", "LFO 2 triangle", "LFO 2 saw up", "LFO 2 saw down", "LFO 2 square", "LFO 2 sample and hold",
+                              "LFO 2 smooth random" };
+        for (int i = 0; i < 7; ++i)
+        {
+            auto* k = waveKey (page, {}, icons[i], 940 + 38 * i, 160, t.teal, 34, 26);
+            k->setTooltip (tips[i]);
+            k->follow = [this, i] { return lfo2Wave.index() == i; };
+            k->onChange = [this, i] (bool) { lfo2Wave.setIndex (i); }; // one of seven: a lit key stays lit
+        }
+    }
+    auto* rate2 = knob (page, P::lfo2_rate, "RATE", 44, 980, 238, t.teal);
+    rate2->dimmed = [this] { return lfo2Sync.index() == 1; };
+    key (page, P::lfo2_sync, "SYNC", 1040, 204, 76, t.teal);
+    key (page, P::lfo2_retrig, "RETRIG", 1124, 204, 80, t.teal)->setTooltip ("LFO 2 Retrigger: on, every note starts the wave; off, all voices share one");
+    choice (page, P::lfo2_div, 1040, 246, 164, t.teal)->dimmed = [this] { return lfo2Sync.index() == 0; };
+    add (page, std::make_unique<LfoScreen> (state, live), { 1222, 158, 246, 130 });
+
+    // ============================================================ mod envelope
+    add (page, std::make_unique<EnvelopeScreen> (state, std::array<juce::String, 4> { P::menv_a, P::menv_d, P::menv_s, P::menv_r }, t.violet, "MOD", live),
+         { 940, 360, 236, 124 });
+    {
+        const char* ids[4] { P::menv_a, P::menv_d, P::menv_s, P::menv_r };
+        const char* labels[4] { "ATTACK", "DECAY", "SUSTAIN", "RELEASE" };
+        for (int k = 0; k < 4; ++k)
+            knob (page, ids[k], labels[k], 32, 1234 + 62 * k, 412, t.violet, false, 58.0f);
+    }
+
+    // ============================================================ routing map
+    add (page, std::make_unique<MatrixScreen> (state), { 68, 556, 1400, 178 });
+}
+
+void Canvas::buildArp()
+{
+    auto& page = *pages[2];
+    const auto& t = theme();
+    key (page, P::arp_on, "ARP", 68, 160, 80, t.orange);
+    key (page, P::arp_latch, "LATCH", 156, 160, 90, t.orange);
+    group (page, P::arp_mode, { "UP", "DOWN", "UP-DOWN", "RANDOM", "ORDER" }, 68, 218, 92, 4, t.orange);
+    choice (page, P::arp_rate, 68, 278, 120, t.orange);
+    group (page, P::arp_oct, { "1", "2", "3", "4" }, 204, 278, 44, 4, t.orange);
+    knob (page, P::arp_gate, "GATE", 48, 600, 200, t.orange);
+    knob (page, P::arp_swing, "SWING", 48, 688, 200, t.orange);
+    add (page, std::make_unique<ArpScreen> (state, live), { 780, 160, 688, 240 });
+
+    keyboard = add (page, std::make_unique<PianoKeys> (live, [this] (int note, float vel, bool on) {
+                        proc.sendUiMidi (on ? 0x90 : 0x80, note, on ? juce::jlimit (1, 127, juce::roundToInt (vel * 127.0f)) : 0);
+                    }),
+                    { 72, 482, 1392, 248 });
+    add (page, std::make_unique<OctaveScreen> (*keyboard), { 1306, 440, 162, 28 });
+}
+
+void Canvas::buildVoice()
+{
+    auto& page = *pages[3];
+    const auto& t = theme();
+
+    // ============================================================ oscillator extras
+    knob (page, P::mix_sub, "SUB", 48, 140, 208, t.orange);
+    knob (page, P::mix_ring, "RING MOD", 48, 287, 208, t.cobalt);
+    knob (page, P::osc_xmod, juce::String::fromUTF8 ("FM B \xe2\x80\xba A"), 48, 434, 208, t.violet);
+    group (page, P::sub_oct, { "-1 OCT", "-2 OCT" }, 68, 296, 80, 4, t.orange);
+
+    // ============================================================ filter extras
+    group (page, P::flt_slope, { "24 dB", "12 dB" }, 550, 174, 70, 4, t.orange);
+    group (page, P::flt_mode, { "LP", "BP", "HP" }, 712, 174, 52, 4, t.orange);
+    knob (page, P::hpf_cutoff, "HPF", 44, 944, 196, t.orange);
+    add (page, std::make_unique<FilterScreen> (state, live), { 550, 256, 438, 144 });
+
+    // ============================================================ engine
+    group (page, P::osc_model, { "REV 3  (CEM3340)", "REV 1  (SSM2030)" }, 1032, 174, 215, 4, t.cobalt);
+    group (page, P::quality, { "ECO", "GREAT", "DIVINE" }, 1032, 230, 142, 4, t.cobalt);
+    key (page, P::offline_quality, "RENDER OFFLINE IN DIVINE", 1032, 270, 434, t.cobalt)
+        ->setTooltip ("While the host renders offline, the engine runs at DIVINE (4x) whatever the quality above");
+    group (page, P::voice_mode, { "POLY", "DUO" }, 1032, 330, 87, 4, t.cobalt);
+    choice (page, P::pb_range, 1222, 330, 112, t.cobalt);
+    choice (page, P::pb_down, 1346, 330, 120, t.cobalt);
+    key (page, P::vintage_cv, "VINTAGE 7-BIT KNOBS", 1032, 370, 434, t.amber)
+        ->setTooltip ("Knobs read in 128 steps, as the Rev 3's digitised pots");
+
+    // ============================================================ voice calibration: a card per voice
+    for (int v = 1; v <= P::kNumTrims; ++v)
+    {
+        const int x0 = 68 + (v - 1) * 176;
+        const int index = v - 1;
+        add (page, std::make_unique<Led> ("VOICE " + juce::String (v), t.cobalt, [this, index] { return std::sqrt (proc.getVoiceLevel (index)); }),
+             { x0 + 40, 482, 86, 28 });
+        knob (page, P::trimTune (v), "TUNE", 44, x0 + 83, 560, t.cobalt, true);
+        knob (page, P::trimCut (v), "CUTOFF", 44, x0 + 83, 656, t.orange, true);
+    }
 }
 
 void Canvas::buildStrip()
@@ -377,7 +504,16 @@ void Canvas::tick (float dt)
     live.gate = proc.isGateShown();
     int held = 0;
     for (int n = 0; n < 128; ++n)
-        held += proc.isKeyHeld (n) ? 1 : 0;
+    {
+        live.held[static_cast<size_t> (n)] = proc.isKeyHeld (n);
+        held += live.held[static_cast<size_t> (n)] ? 1 : 0;
+    }
+    const auto& engine = proc.getEngine();
+    const auto arp = engine.getArpStep();
+    live.arpCount = arp.count;
+    live.arpNote = arp.note;
+    live.lfo2Phase = engine.getLfo2Phase();
+    live.tempo = engine.getTempo();
     if (held > lastHeld)
         ++live.noteOns;
     lastHeld = held;
@@ -541,9 +677,81 @@ void Canvas::paintBackground (juce::Graphics& g)
             drawText (g, "STEREO", { 1398.0f, 715.0f, 72.0f, 18.0f }, Fonts::jost (8.5f, true, 0.08f), t.label, juce::Justification::centredTop);
         }
     }
+    else if (tab == 1)
+    {
+        drawSlab (g, { 52, 116, 860, 388 }, "MODULATION MATRIX", t.orange);
+        drawCaption (g, "SOURCE", { 96.0f, 162.0f, 200.0f, 12.0f });
+        drawCaption (g, "DESTINATION", { 352.0f, 162.0f, 200.0f, 12.0f });
+        drawCaption (g, "AMOUNT", { 590.0f, 162.0f, 200.0f, 12.0f });
+        for (int slot = 1; slot <= P::kNumMatrixSlots; ++slot)
+        {
+            const float y = 182.0f + 38.0f * static_cast<float> (slot - 1);
+            {
+                LayoutScope s (nullptr, "slot " + juce::String (slot));
+                drawText (g, juce::String (slot), { 68.0f, y, 20.0f, 28.0f }, Fonts::jost (12.0f, true), t.label, juce::Justification::centredLeft);
+            }
+            juce::Path arrow;
+            arrow.startNewSubPath (326.0f, y + 14.0f);
+            arrow.lineTo (342.0f, y + 14.0f);
+            arrow.startNewSubPath (337.0f, y + 9.5f);
+            arrow.lineTo (342.0f, y + 14.0f);
+            arrow.lineTo (337.0f, y + 18.5f);
+            g.setColour (t.caption);
+            g.strokePath (arrow, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        drawSlab (g, { 924, 116, 560, 188 }, "LFO 2", t.teal);
+        drawSlab (g, { 924, 316, 560, 188 }, "MOD ENVELOPE", t.violet);
+        drawSlab (g, { 52, 516, 1432, 232 }, "ROUTING", t.cobalt, 400.0f);
+        {
+            LayoutScope s (nullptr, "hint");
+            drawText (g, "every slot of the matrix, from its source to its destination; thicker = more", { 420.0f, 532.0f, 1048.0f, 14.0f },
+                      Fonts::jost (9.0f, false, 0.05f), t.caption, juce::Justification::centredRight);
+        }
+    }
+    else if (tab == 2)
+    {
+        drawSlab (g, { 52, 116, 700, 300 }, "ARPEGGIATOR", t.orange);
+        drawCaption (g, "MODE", { 68.0f, 200.0f, 200.0f, 12.0f });
+        drawCaption (g, "RATE", { 68.0f, 260.0f, 120.0f, 12.0f });
+        drawCaption (g, "OCTAVES", { 204.0f, 260.0f, 188.0f, 12.0f });
+        drawNote (g, "Plays the held keys on the host's beat grid; with the transport stopped it runs free at the host's tempo (120 BPM when there is "
+                     "none). LATCH keeps the chord after the keys are released; GATE sets the note length, SWING delays every second step.",
+                  { 68.0f, 330.0f, 660.0f, 70.0f });
+        drawSlab (g, { 764, 116, 720, 300 }, "PATTERN", t.cobalt);
+        drawSlab (g, { 52, 428, 1432, 320 }, "KEYBOARD", t.orange, 700.0f);
+        {
+            LayoutScope s (nullptr, "hint");
+            drawText (g, juce::String::fromUTF8 ("click and drag to play  \xc2\xb7  lower on the key = louder"), { 720.0f, 446.0f, 570.0f, 14.0f },
+                      Fonts::jost (9.0f, false, 0.05f), t.caption, juce::Justification::centredRight);
+        }
+    }
+    else if (tab == 3)
+    {
+        drawSlab (g, { 52, 116, 470, 300 }, "OSCILLATOR EXTRAS", t.orange);
+        drawCaption (g, "SUB OCTAVE", { 68.0f, 278.0f, 164.0f, 12.0f });
+        drawNote (g, "SUB: a square one or two octaves under OSC A.  RING MOD: OSC A x OSC B.  FM: linear, through-zero, OSC B into OSC A.",
+                  { 68.0f, 340.0f, 438.0f, 60.0f });
+        drawSlab (g, { 534, 116, 470, 300 }, "FILTER EXTRAS", t.orange);
+        drawCaption (g, "SLOPE", { 550.0f, 156.0f, 144.0f, 12.0f });
+        drawCaption (g, "MODE", { 712.0f, 156.0f, 164.0f, 12.0f });
+        drawSlab (g, { 1016, 116, 468, 300 }, "ENGINE", t.cobalt);
+        drawCaption (g, "VCO CIRCUIT", { 1032.0f, 156.0f, 300.0f, 12.0f });
+        drawCaption (g, "SOUND QUALITY  (OVERSAMPLING)", { 1032.0f, 212.0f, 300.0f, 12.0f });
+        drawCaption (g, "VOICE MODE", { 1032.0f, 312.0f, 178.0f, 12.0f });
+        drawCaption (g, "BEND UP (ST)", { 1222.0f, 312.0f, 112.0f, 12.0f });
+        drawCaption (g, "BEND DOWN (ST)", { 1346.0f, 312.0f, 124.0f, 12.0f });
+        drawSlab (g, { 52, 428, 1432, 320 }, "VOICE CALIBRATION", t.cobalt, 640.0f);
+        {
+            LayoutScope s (nullptr, "hint");
+            drawText (g, "each voice's tuning and cutoff trim, like the trimmers on the voice cards", { 660.0f, 446.0f, 808.0f, 14.0f },
+                      Fonts::jost (9.0f, false, 0.05f), t.caption, juce::Justification::centredRight);
+        }
+        for (int v = 0; v < P::kNumTrims; ++v)
+            drawWell (g, { 68.0f + 176.0f * static_cast<float> (v), 472.0f, 166.0f, 262.0f }, 11.0f);
+    }
     else
     {
-        // Pages still to be built in the SPATIAL look (S2, S3): said plainly, on the page itself.
+        // Pages still to be built in the SPATIAL look (S3): said plainly, on the page itself.
         const char* titles[numTabs] { "MAIN", "MODULATION", "ARPEGGIATOR", "VOICE", "EFFECTS", "AUGURY" };
         const auto accent = tab == 1 ? t.teal : (tab == 3 ? t.cobalt : (tab == 5 ? t.violet : t.orange));
         drawSlab (g, { 52, 116, 1432, 632 }, titles[tab], accent);
@@ -615,6 +823,10 @@ SpatialEditor::SpatialEditor (Augur5Processor& p) : AudioProcessorEditor (p), pr
     if (auto* c = getConstrainer())
         c->setFixedAspectRatio (static_cast<double> (Canvas::width) / Canvas::height);
     setScale (p.isUiScaleChosen() ? juce::jmin (p.getUiScale(), fitScale()) : fitScale());
+    // Measurement only (with the frame meter on): AUGUR_SPATIAL_SCALE=<x> forces the size, beyond the screen if need be.
+    if (juce::File::isAbsolutePath (juce::SystemStats::getEnvironmentVariable ("AUGUR_SPATIAL_FRAMES", {})))
+        if (const auto forced = juce::SystemStats::getEnvironmentVariable ("AUGUR_SPATIAL_SCALE", {}).getFloatValue(); forced > 0.0f)
+            setScale (forced);
     lastTick = juce::Time::getMillisecondCounter();
     startTimerHz (30);
 }

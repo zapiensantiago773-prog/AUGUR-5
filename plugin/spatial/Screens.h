@@ -22,6 +22,11 @@ struct LiveState
     std::array<int, maxVoices> voiceNote {};         // the note each sounding voice plays, -1 when silent
     bool gate = false;                               // a key or the sustain pedal is down
     int noteOns = 0;                                 // counts key presses (an envelope restarts on each)
+    std::array<bool, 128> held {};                   // the keys held down (MIDI or the screen's keyboard)
+    std::uint32_t arpCount = 0;                      // how many steps the arpeggiator has played (wraps)
+    int arpNote = -1;                                // the note of its last step
+    float lfo2Phase = 0.0f;                          // LFO 2's free-running phase, 0..1
+    double tempo = 120.0;                            // the host's tempo (120 when it gives none)
 };
 
 // A 4-pole low-pass with resonance k (0..4), passband normalised to 1.
@@ -43,9 +48,17 @@ private:
     juce::Image image;
 };
 
-// The filter's response at the CUTOFF and RESONANCE knobs, and behind it the harmonics of the notes that sound, as
-// columns of rising grains at their own frequencies: faint where the oscillators make them, bright as far as the
-// filter lets them through.
+// The filter as set: cutoff, resonance, model, slope, mode and the high-pass after it.
+struct FilterShape
+{
+    float cutoff = 1000.0f, reso = 0.0f, hpf = 10.0f;
+    int model = 0, slope = 0, mode = 0;
+    bool operator== (const FilterShape&) const = default;
+    float gain (float hz) const; // the response's magnitude (passband 1)
+};
+
+// The filter's response at its settings, and behind it the harmonics of the notes that sound, as columns of rising
+// grains at their own frequencies: faint where the oscillators make them, bright as far as the filter lets them through.
 class FilterScreen final : public juce::Component, public Animated
 {
 public:
@@ -54,9 +67,11 @@ public:
     void animate (float dt) override;
 
 private:
-    ParamLink cutoff, reso;
+    FilterShape read() const;
+    ParamLink cutoff, reso, model, slope, mode, hpf;
     const LiveState& live;
-    float shownHz = 1000.0f, shownReso = 0.0f, clock = 0.0f;
+    FilterShape shown;
+    float clock = 0.0f;
     bool wasSounding = false;
     GrainLayer grains;
 };
@@ -66,14 +81,14 @@ private:
 class EnvelopeScreen final : public juce::Component, public Animated
 {
 public:
-    EnvelopeScreen (APVTS& state, const std::array<juce::String, 4>& ids, juce::Colour accent, bool filterEnv, const LiveState& live);
+    EnvelopeScreen (APVTS& state, const std::array<juce::String, 4>& ids, juce::Colour accent, const juce::String& name, const LiveState& live);
     void paint (juce::Graphics&) override;
     void animate (float dt) override;
 
 private:
     std::array<ParamLink, 4> adsr;
     Accent role; // the section colour by role: it follows the theme
-    bool filterEnv;
+    juce::String name;
     const LiveState& live;
     std::array<float, 4> shownShape { -1.0f, -1.0f, -1.0f, -1.0f };
     // The follower: stage 0 idle, 1 attack, 2 decay, 3 sustain, 4 release.
@@ -112,6 +127,108 @@ private:
     augur5::PresetManager& presets;
     std::function<void()> openMenu;
     juce::String shownName;
+};
+
+// LFO 2: two cycles of its wave, and a dot at its phase (the engine's free-running phase, or restarted by each key
+// when it retriggers), with the wave and the rate (or the note it is synced to).
+class LfoScreen final : public juce::Component, public Animated
+{
+public:
+    LfoScreen (APVTS& state, const LiveState& live);
+    void paint (juce::Graphics&) override;
+    void animate (float dt) override;
+
+private:
+    float shape (int wave, double phase) const; // -1..1 at a phase counted in cycles
+    ParamLink rate, wave, sync, retrig, division;
+    const LiveState& live;
+    int shownWave = -1, seenNoteOns = 0, cycle = 0;
+    float phase = 0.0f, lastPhase = 0.0f, shownPhase = -1.0f;
+    juce::String shownRate;
+    PixelCache layer; // the screen and the wave; only the dot is drawn on every frame
+};
+
+// The modulation matrix as a map: every slot a line of light from its source (top) to its destination (bottom), as
+// thick as its amount, warm for positive and cold for negative; a slot that cannot act is dashed and says why.
+class MatrixScreen final : public juce::Component, public Animated
+{
+public:
+    explicit MatrixScreen (APVTS& state);
+    void paint (juce::Graphics&) override;
+    void animate (float dt) override;
+
+private:
+    std::vector<ParamLink> links; // per slot: source, destination, amount; then LFO AMOUNT
+    std::vector<float> shown;
+    PixelCache layer; // the screen, the rails and their names (redrawn when the places in use change)
+    juce::String layerKey;
+};
+
+// The arpeggiator's last sixteen steps as they played (each at its note, its gate length and its swing), the current
+// one lit; while it is idle, the pattern its settings make over a C major chord.
+class ArpScreen final : public juce::Component, public Animated
+{
+public:
+    ArpScreen (APVTS& state, const LiveState& live);
+    void paint (juce::Graphics&) override;
+    void animate (float dt) override;
+
+private:
+    double stepSeconds() const;
+    ParamLink on, mode, octaves, rate, gate, swing;
+    const LiveState& live;
+    std::array<int, 16> notes {};
+    std::uint32_t seenCount = 0;
+    int column = -1;
+    float sinceStep = 1.0e3f;
+    bool running = false;
+    std::array<float, 6> shownSettings {};
+    PixelCache layer; // the screen, its header and grid
+    juce::String layerKey;
+};
+
+// A playable keyboard of five octaves: keys held (from MIDI or the mouse) sink and light from inside, the notes the
+// voices play glow along their front edge. Lower on a key = louder.
+class PianoKeys final : public juce::Component, public Animated
+{
+public:
+    static constexpr int numOctaves = 5;
+    PianoKeys (const LiveState& live, std::function<void (int note, float velocity, bool on)> send);
+    void setLowestOctave (int octave); // C of this octave (C3 = 60) at the left
+    int getLowestOctave() const noexcept { return lowestOctave; }
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void animate (float dt) override;
+
+private:
+    int firstNote() const noexcept { return (lowestOctave + 2) * 12; }
+    juce::Rectangle<float> keyBounds (int note) const;
+    void drawKey (juce::Graphics& g, int note, bool down, float glowLevel) const;
+    int noteAt (juce::Point<float> p, float& velocity) const;
+    static bool isBlack (int note) noexcept;
+
+    const LiveState& live;
+    std::function<void (int, float, bool)> send;
+    int lowestOctave = 1, playing = -1;
+    std::array<bool, 128> shownHeld {};
+    std::array<float, 128> glow {};
+    PixelCache bed; // every key at rest; the held and sounding ones are drawn over it
+};
+
+// The keyboard's range ("C1 - C6") between two arrows that shift it by an octave.
+class OctaveScreen final : public juce::Component, public Animated, public juce::SettableTooltipClient
+{
+public:
+    explicit OctaveScreen (PianoKeys& keys);
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void animate (float) override {}
+
+private:
+    PianoKeys& keys;
 };
 
 // Milliseconds spent per part of the horizon (stars, sun, sea, to image, drawn), summed: the bench reads it.

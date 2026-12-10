@@ -80,6 +80,19 @@ public:
     float getVoiceLevel (int voice) const noexcept { return voiceLevels[static_cast<size_t> (voice)].load (std::memory_order_relaxed); }
     // The MIDI note a voice plays (-1 when silent): for displays, stored with the levels once per block.
     int getVoiceNote (int voice) const noexcept { return voiceNotes[static_cast<size_t> (voice)].load (std::memory_order_relaxed); }
+    // The arpeggiator's steps for displays: how many it has played (wraps) and the note of the last one, read together.
+    struct ArpStep
+    {
+        std::uint32_t count = 0;
+        int note = -1; // -1 before the first step
+    };
+    ArpStep getArpStep() const noexcept
+    {
+        const auto v = arpStepMeter.load (std::memory_order_relaxed);
+        return { static_cast<std::uint32_t> (v >> 8), (v & 0x80u) != 0 ? static_cast<int> (v & 0x7fu) : -1 };
+    }
+    // LFO 2's free-running phase (0..1), as the voices that are not retriggered take it.
+    float getLfo2Phase() const noexcept { return lfo2PhaseMeter.load (std::memory_order_relaxed); }
 
 private:
     void controlUpdate() noexcept;
@@ -184,6 +197,10 @@ private:
     bool fuzzActive = false;
     std::atomic<float> compGr { 0.0f }, phaserHzMeter { 600.0f }, flangerMsMeter { 2.0f }, echoHeadMeter { 177.0f };
     std::atomic<double> tempoMeter { 120.0 };
+    std::atomic<std::uint64_t> arpStepMeter { 0 }; // count << 8 | 0x80 (a step was played) | note (with the next two: 16 bytes,
+                                                    // so the aligned buffers below keep their place)
+    std::uint32_t arpSteps = 0;
+    std::atomic<float> lfo2PhaseMeter { 0.0f };
 
     // Output stage
     std::array<float, ChunkSignals::maxSamples> busL {}, busR {};

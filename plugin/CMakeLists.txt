@@ -179,6 +179,7 @@ set(AUGUR_SPATIAL_SOURCES
     spatial/Controls.cpp
     spatial/Screens.h
     spatial/Screens.cpp
+    spatial/PageScreens.cpp
     spatial/SpatialEditor.h
     spatial/SpatialEditor.cpp
 )

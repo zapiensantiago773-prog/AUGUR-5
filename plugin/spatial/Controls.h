@@ -104,7 +104,10 @@ public:
         pulse,
         triangle,
         square,
-        sampleHold
+        sampleHold,
+        sine,
+        sawDown,
+        smooth // smoothed random
     };
 
     Key (const juce::String& text, juce::Colour accent, Icon icon = Icon::none, bool showLed = true);
@@ -199,6 +202,38 @@ private:
     Accent role; // the section colour by role: it follows the theme
     int shownIndex = -1;
     float dim = 0.0f;
+};
+
+//==============================================================================
+// A bipolar amount (a matrix slot's): a groove whose light grows from the centre to the value, warm above zero and
+// cold below, with the exact value beside it. Drag sideways (Shift: fine), wheel, double-click: zero.
+class AmountBar final : public juce::Component, public Animated, public juce::SettableTooltipClient
+{
+public:
+    AmountBar (APVTS& state, const juce::String& paramId);
+    // False while the amount cannot act (the route is struck through and the tooltip says why).
+    std::function<bool()> active;
+    juce::String inactiveReason;
+
+    void paint (juce::Graphics&) override;
+    void mouseEnter (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void animate (float dt) override;
+
+    static constexpr float readoutWidth = 54.0f;
+
+private:
+    juce::Rectangle<float> groove() const;
+    ParamLink link;
+    juce::String baseTip;
+    Spring shown, hover;
+    float dragStart = 0.0f;
+    bool dragging = false, isActive = true;
 };
 
 //==============================================================================

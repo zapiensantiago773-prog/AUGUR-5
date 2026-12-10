@@ -295,11 +295,53 @@ const juce::Image& GrainLayer::render()
 //==============================================================================
 // FilterScreen
 
-FilterScreen::FilterScreen (APVTS& state, const LiveState& l) : cutoff (state, "flt_cutoff"), reso (state, "flt_reso"), live (l)
+float FilterShape::gain (float hz) const
+{
+    // The ladder family's 24 dB low-pass is the 4-pole loop; every other shape (12 dB, band- and high-pass, the
+    // multimode's and BITE's 2-pole) is drawn as its state-variable response, squared for 24 dB. Then the high-pass.
+    const float fc = juce::jmax (20.0f, cutoff);
+    const bool bite = model == 4;
+    const bool twelve = bite || slope == 1;
+    const int m = bite && mode == 1 ? 0 : mode; // BITE has no band-pass: it uses its low-pass
+    float g = 1.0f;
+    if (! twelve && m == 0)
+        g = ladderGain (hz, fc, juce::jlimit (0.0f, 3.8f, reso * 3.8f));
+    else
+    {
+        const std::complex<float> s (0.0f, hz / fc);
+        const float q = 0.55f + 9.0f * reso * reso;
+        const auto den = s * s + s / q + 1.0f;
+        auto h = m == 0 ? 1.0f / den : (m == 1 ? (s / q) / den : (s * s) / den);
+        if (! twelve)
+            h = h * h;
+        g = std::abs (h);
+    }
+    if (hpf > 10.5f)
+    {
+        const std::complex<float> sh (0.0f, hz / hpf);
+        g *= std::abs ((sh * sh) / (sh * sh + 1.414f * sh + 1.0f));
+    }
+    return g;
+}
+
+FilterScreen::FilterScreen (APVTS& state, const LiveState& l)
+    : cutoff (state, "flt_cutoff"), reso (state, "flt_reso"), model (state, "flt_model"), slope (state, "flt_slope"), mode (state, "flt_mode"),
+      hpf (state, "hpf_cutoff"), live (l)
 {
     setInterceptsMouseClicks (false, false);
-    shownHz = cutoff.value();
-    shownReso = reso.value();
+    shown = read();
+}
+
+FilterShape FilterScreen::read() const
+{
+    FilterShape f;
+    f.cutoff = juce::jlimit (20.0f, 20000.0f, cutoff.value());
+    f.reso = reso.value();
+    f.hpf = hpf.value();
+    f.model = model.index();
+    f.slope = slope.index();
+    f.mode = mode.index();
+    return f;
 }
 
 void FilterScreen::paint (juce::Graphics& g)
@@ -322,8 +364,6 @@ void FilterScreen::paint (juce::Graphics& g)
     }
     g.setColour (t.screenGrid);
     g.fillRect (x0, yOf (0.0f), x1 - x0, 1.0f);
-
-    const float k = juce::jlimit (0.0f, 3.8f, shownReso * 3.8f);
 
     // The harmonics of every sounding voice's note (a saw: the h-th at 1/h). Each is a column of grains rising from
     // the floor to the level the filter lets through, capped by a bright grain, white-hot where the resonance lifts
@@ -353,7 +393,7 @@ void FilterScreen::paint (juce::Graphics& g)
                 if (hz < 20.0f)
                     continue;
                 const float before = voice / static_cast<float> (harmonic);
-                const float after = before * ladderGain (hz, shownHz, k);
+                const float after = before * shown.gain (hz);
                 const float x = xOf (hz);
                 const float yBefore = yOf (20.0f * std::log10 (before));
                 const float yAfter = yOf (20.0f * std::log10 (juce::jmax (1.0e-5f, after)));
@@ -370,8 +410,8 @@ void FilterScreen::paint (juce::Graphics& g)
                     const float edge = juce::jlimit (0.0f, 1.0f, (height - pos) * 0.5f); // the top grain fades in, never pops
                     put (x, yBot - pos, 0.9f, colour.interpolatedWith (hot, rise * rise), (0.55f + 1.1f * rise) * edge);
                 }
-                const float octavesAway = std::log2 (hz / shownHz);
-                const float ringing = std::exp (-octavesAway * octavesAway * 12.0f) * shownReso;
+                const float octavesAway = std::log2 (hz / shown.cutoff);
+                const float ringing = std::exp (-octavesAway * octavesAway * 12.0f) * shown.reso;
                 put (x, yAfter, 1.15f + 0.9f * ringing, colour.interpolatedWith (hot, 0.4f + 0.6f * ringing), 1.7f + 2.2f * ringing);
             }
         }
@@ -383,7 +423,7 @@ void FilterScreen::paint (juce::Graphics& g)
     for (float x = x0; x <= x1; x += 2.0f)
     {
         const float hz = 20.0f * std::pow (1000.0f, (x - x0) / (x1 - x0));
-        const float y = yOf (20.0f * std::log10 (juce::jmax (1.0e-5f, ladderGain (hz, shownHz, k))));
+        const float y = yOf (20.0f * std::log10 (juce::jmax (1.0e-5f, shown.gain (hz))));
         if (x == x0)
             curve.startNewSubPath (x, y);
         else
@@ -393,15 +433,15 @@ void FilterScreen::paint (juce::Graphics& g)
         juce::Graphics::ScopedSaveState s (g);
         g.reduceClipRegion (r.reduced (1.0f).toNearestInt());
         drawTrace (g, curve, yBot, r, colour);
-        const float xc = juce::jlimit (x0, x1, xOf (shownHz));
+        const float xc = juce::jlimit (x0, x1, xOf (shown.cutoff));
         g.setColour (colour.withAlpha (0.28f));
         g.fillRect (xc, yTop, 1.0f, yBot - yTop);
-        const float yc = yOf (20.0f * std::log10 (ladderGain (shownHz, shownHz, k)));
+        const float yc = yOf (20.0f * std::log10 (juce::jmax (1.0e-5f, shown.gain (shown.cutoff))));
         drawGlow (g, { xc, yc }, 10.0f, colour, 0.9f);
         g.setColour (juce::Colours::white);
         g.fillEllipse (xc - 2.0f, yc - 2.0f, 4.0f, 4.0f);
         const bool left = xc > x1 - 70.0f;
-        drawText (g, hzText (shownHz), { left ? xc - 64.0f : xc + 6.0f, yTop, 58.0f, 11.0f }, Fonts::mono (7.5f), t.screenText,
+        drawText (g, hzText (shown.cutoff), { left ? xc - 64.0f : xc + 6.0f, yTop, 58.0f, 11.0f }, Fonts::mono (7.5f), t.screenText,
                   left ? juce::Justification::centredRight : juce::Justification::centredLeft);
     }
     drawScreenGlass (g, r, 8.0f);
@@ -410,26 +450,23 @@ void FilterScreen::paint (juce::Graphics& g)
 void FilterScreen::animate (float dt)
 {
     clock += reducedMotion ? dt * 0.3f : dt;
-    const float hz = juce::jlimit (20.0f, 20000.0f, cutoff.value());
-    const float rs = reso.value();
+    const auto now = read();
     bool sounding = false;
     for (int v = 0; v < juce::jmin (live.voiceCount, LiveState::maxVoices); ++v)
         sounding = sounding || (live.voiceLevel[static_cast<size_t> (v)] >= 0.004f && live.voiceNote[static_cast<size_t> (v)] >= 0);
-    const bool still = std::abs (std::log (hz / juce::jmax (1.0f, shownHz))) < 0.002f && std::abs (rs - shownReso) < 0.002f;
-    if (still && ! sounding && ! wasSounding)
+    if (now == shown && ! sounding && ! wasSounding)
         return;
     wasSounding = sounding; // one more frame after the sound stops, to clear the grains
-    shownHz = hz;
-    shownReso = rs;
+    shown = now;
     repaint();
 }
 
 //==============================================================================
 // EnvelopeScreen
 
-EnvelopeScreen::EnvelopeScreen (APVTS& state, const std::array<juce::String, 4>& ids, juce::Colour a, bool f, const LiveState& l)
+EnvelopeScreen::EnvelopeScreen (APVTS& state, const std::array<juce::String, 4>& ids, juce::Colour a, const juce::String& n, const LiveState& l)
     : adsr { ParamLink (state, ids[0]), ParamLink (state, ids[1]), ParamLink (state, ids[2]), ParamLink (state, ids[3]) }, role (Accent::of (a)),
-      filterEnv (f), live (l)
+      name (n), live (l)
 {
     setInterceptsMouseClicks (false, false);
     seenNoteOns = live.noteOns;
@@ -437,7 +474,7 @@ EnvelopeScreen::EnvelopeScreen (APVTS& state, const std::array<juce::String, 4>&
 
 void EnvelopeScreen::paint (juce::Graphics& g)
 {
-    LayoutScope scope (this, filterEnv ? "envelope FILTER" : "envelope AMP");
+    LayoutScope scope (this, "envelope " + name);
     const auto accent = role.get();
     const auto& t = theme();
     const auto r = getLocalBounds().toFloat().reduced (2.0f);

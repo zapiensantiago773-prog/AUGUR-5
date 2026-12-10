@@ -36,6 +36,9 @@ private:
     void paintBackground (juce::Graphics&);
     void buildHeader();
     void buildMain();
+    void buildMod();
+    void buildArp();
+    void buildVoice();
     void buildStrip();
     void buildFooter();
 
@@ -66,8 +69,9 @@ private:
     std::vector<Animated*> animated;
     PixelCache background;
     int tab = 0, lastHeld = 0;
-    ParamLink lfoWave, lfoSync, voiceCount;
+    ParamLink lfoWave, lfoSync, lfo2Wave, lfo2Sync, voiceCount;
     TabBar* tabs = nullptr;
+    PianoKeys* keyboard = nullptr;
     KeyGroup* themeGroup = nullptr;
     Key* motionKey = nullptr;
 

@@ -111,6 +111,9 @@ void SynthEngine::reset() noexcept
     lfo2Phase = 0.0; // the free-running LFO 2 restarts too: after prepare / reset the instrument is in a known state
 
     arp.reset();
+    arpSteps = 0;
+    arpStepMeter.store (0, std::memory_order_relaxed);
+    lfo2PhaseMeter.store (0.0f, std::memory_order_relaxed);
     freeOriginSample = 0;
     freeOriginBeat = 0.0;
     freeBpm = bpm;
@@ -194,7 +197,12 @@ void SynthEngine::runArp() noexcept
         for (int e = 0; e < n; ++e)
         {
             if (events[e].on)
+            {
                 triggerNote (events[e].note, events[e].velocity);
+                ++arpSteps;
+                arpStepMeter.store ((static_cast<std::uint64_t> (arpSteps) << 8) | 0x80u | static_cast<std::uint64_t> (events[e].note & 127),
+                                    std::memory_order_relaxed);
+            }
             else
                 releaseNote (events[e].note);
         }
@@ -770,6 +778,7 @@ void SynthEngine::controlUpdate() noexcept
         sig.lfo2Inc = rate2 / internalRate;
         sig.lfo2PhaseStart = lfo2Phase;
         lfo2Phase += sig.lfo2Inc * n;
+        lfo2PhaseMeter.store (static_cast<float> (lfo2Phase - std::floor (lfo2Phase)), std::memory_order_relaxed);
     }
     smLevel.setTarget (level);
 
