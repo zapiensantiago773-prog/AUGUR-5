@@ -85,6 +85,8 @@ void SynthEngine::reset() noexcept
     inChunk.fill (false);
     for (auto& l : voiceLevels)
         l.store (0.0f, std::memory_order_relaxed);
+    for (auto& n : voiceNotes)
+        n.store (-1, std::memory_order_relaxed);
 
     keyDown.fill (false);
     sustained.fill (false);
@@ -917,7 +919,11 @@ void SynthEngine::renderSegment (float* left, float* right, int offset, int numS
             group[static_cast<size_t> (k)]->couplingCharge() = charge[k];
     }
     for (size_t v = 0; v < voices.size(); ++v)
-        voiceLevels[v].store (voices[v].isActive() ? voices[v].getLevel() : 0.0f, std::memory_order_relaxed);
+    {
+        const bool sounding = voices[v].isActive();
+        voiceLevels[v].store (sounding ? voices[v].getLevel() : 0.0f, std::memory_order_relaxed);
+        voiceNotes[v].store (sounding ? voices[v].getNote() : -1, std::memory_order_relaxed);
+    }
 
     // A new sound comes in under a short fade on the bus, before FUZZ, the decimators and the effects: their delay
     // lines fill with the fade too, so the first echoes of the new sound come in as smoothly as the sound itself.

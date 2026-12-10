@@ -1,0 +1,739 @@
+#include "SpatialEditor.h"
+
+#include "../Parameters.h"
+#include "Util/MidiValues.h"
+
+#include <algorithm>
+namespace augur5::spatial
+{
+
+namespace P = augur5::params;
+
+namespace
+{
+// The LFO's wave choice as a set of waves (TRI 1, SAW 2, SQR 4, S&H 8): SAW, TRI and SQR combine, S&H stands alone.
+constexpr int lfoMasks[8] { 1, 2, 4, 8, 3, 6, 5, 7 }; // TRI, SAW, SQR, S&H, SAW+TRI, SAW+SQR, TRI+SQR, SAW+TRI+SQR
+constexpr int lfoButtonBits[4] { 2, 1, 4, 8 };        // the keys: SAW, TRI, SQR, S&H
+
+int lfoSettingFor (int mask)
+{
+    for (int i = 0; i < 8; ++i)
+        if (lfoMasks[i] == mask)
+            return i;
+    return 0;
+}
+
+// The theme is the process's (like AUGUR-5's skins): every open SPATIAL editor follows it.
+std::vector<SpatialEditor*>& openEditors()
+{
+    static std::vector<SpatialEditor*> list;
+    return list;
+}
+
+bool settingsLoaded = false;
+
+void refreshLook (juce::LookAndFeel_V4& look)
+{
+    const auto& t = theme();
+    look.setColour (juce::PopupMenu::backgroundColourId, t.slabTop);
+    look.setColour (juce::PopupMenu::textColourId, t.ink);
+    look.setColour (juce::PopupMenu::headerTextColourId, t.caption);
+    look.setColour (juce::PopupMenu::highlightedBackgroundColourId, t.orange);
+    look.setColour (juce::PopupMenu::highlightedTextColourId, onText (t.orange));
+    look.setColour (juce::TooltipWindow::backgroundColourId, t.dark ? t.slabTop.brighter (0.15f) : juce::Colour (0xff20242c));
+    look.setColour (juce::TooltipWindow::textColourId, t.dark ? t.ink : juce::Colours::white);
+    look.setColour (juce::TooltipWindow::outlineColourId, juce::Colours::transparentBlack);
+    look.setColour (juce::AlertWindow::backgroundColourId, t.slabTop);
+    look.setColour (juce::AlertWindow::textColourId, t.ink);
+    look.setColour (juce::AlertWindow::outlineColourId, t.slabEdge);
+    look.setColour (juce::TextEditor::backgroundColourId, t.well);
+    look.setColour (juce::TextEditor::textColourId, t.ink);
+    look.setColour (juce::TextEditor::outlineColourId, t.wellEdge);
+    look.setColour (juce::TextButton::buttonColourId, t.keyTop);
+    look.setColour (juce::TextButton::textColourOffId, t.ink);
+}
+
+} // namespace
+
+//==============================================================================
+// Canvas
+
+Canvas::Canvas (Augur5Processor& p)
+    : proc (p), state (p.getParameters()), lfoWave (state, P::lfo_wave), lfoSync (state, P::lfo_sync), voiceCount (state, P::voice_count)
+{
+    setSize (width, height);
+    setOpaque (true);
+    for (auto& page : pages)
+    {
+        page = std::make_unique<juce::Component>();
+        page->setInterceptsMouseClicks (false, true);
+        addChildComponent (*page);
+        page->setBounds (getLocalBounds());
+    }
+    buildHeader();
+    buildMain();
+    buildStrip();
+    buildFooter();
+    showTab (0);
+    const auto logPath = juce::SystemStats::getEnvironmentVariable ("AUGUR_SPATIAL_FRAMES", {});
+    if (juce::File::isAbsolutePath (logPath))
+        frameLog = juce::File (logPath);
+}
+
+Canvas::~Canvas()
+{
+    if (layoutRoot == this)
+        layoutRoot = nullptr;
+}
+
+LedKnob* Canvas::knob (juce::Component& page, const juce::String& id, const juce::String& name, int d, int cx, int cy, juce::Colour c, bool bipolar,
+                       float labelW)
+{
+    auto k = std::make_unique<LedKnob> (state, id, name, d, c, bipolar, labelW);
+    auto* raw = k.get();
+    page.addAndMakeVisible (*raw);
+    raw->place (cx, cy);
+    animated.push_back (raw);
+    owned.push_back (std::move (k));
+    return raw;
+}
+
+Key* Canvas::key (juce::Component& page, const juce::String& id, const juce::String& text, int x, int y, int w, juce::Colour c, int h)
+{
+    auto* k = add (page, std::make_unique<Key> (text, c), { x - 1, y - 1, w + 2, h + 2 });
+    if (id.isNotEmpty())
+        k->bind (state, id);
+    return k;
+}
+
+Key* Canvas::waveKey (juce::Component& page, const juce::String& id, Key::Icon icon, int x, int y, juce::Colour c, int w, int h)
+{
+    auto* k = add (page, std::make_unique<Key> ("wave", c, icon, false), { x - 2, y - 2, w + 4, h + 4 });
+    if (id.isNotEmpty())
+        k->bind (state, id);
+    return k;
+}
+
+KeyGroup* Canvas::group (juce::Component& page, const juce::String& id, juce::StringArray items, int x, int y, int itemW, int gap, juce::Colour c, int h)
+{
+    const int n = items.size();
+    auto* g = add (page, std::make_unique<KeyGroup> (std::move (items), c, itemW, gap), { x, y, n * itemW + (n - 1) * gap, h });
+    if (id.isNotEmpty())
+        g->bind (state, id);
+    return g;
+}
+
+Choice* Canvas::choice (juce::Component& page, const juce::String& id, int x, int y, int w, juce::Colour c)
+{
+    return add (page, std::make_unique<Choice> (state, id, c), { x, y, w, 28 });
+}
+
+void Canvas::buildHeader()
+{
+    add (*this, std::make_unique<PresetScreen> (proc.getPresets(), [this] { showPresetMenu (this); }), { 500, 28, 280, 44 });
+    tabs = add (*this, std::make_unique<TabBar> (juce::StringArray { "MAIN", "MOD", "ARP", "VOICE", "FX", "AUGURY" }), { 786, 32, 352, 36 });
+    tabs->onChange = [this] (int i) { showTab (i); };
+    auto* undo = add (*this,
+                      std::make_unique<IconButton> (std::vector<juce::Path> { juce::Drawable::parseSVGPath ("M5 7 H12 A4 4 0 0 1 12 15 H7"),
+                                                                              juce::Drawable::parseSVGPath ("M7 4 L4 7 L7 10") },
+                                                    "Undo"),
+                      { 1142, 36, 30, 28 });
+    undo->onClick = [this] { proc.undo(); };
+    auto* redo = add (*this,
+                      std::make_unique<IconButton> (std::vector<juce::Path> { juce::Drawable::parseSVGPath ("M13 7 H6 A4 4 0 0 0 6 15 H11"),
+                                                                              juce::Drawable::parseSVGPath ("M11 4 L14 7 L11 10") },
+                                                    "Redo"),
+                      { 1172, 36, 30, 28 });
+    redo->onClick = [this] { proc.redo(); };
+    juce::Path ring;
+    ring.addEllipse (5.0f, 5.0f, 8.0f, 8.0f);
+    auto* settings = add (*this,
+                          std::make_unique<IconButton> (
+                              std::vector<juce::Path> { ring, juce::Drawable::parseSVGPath (
+                                                                  "M9 1 V4 M9 14 V17 M1 9 H4 M14 9 H17 M3.3 3.3 L5.4 5.4 M12.6 12.6 L14.7 14.7 M3.3 14.7 L5.4 12.6 M12.6 5.4 L14.7 3.3") },
+                              "Settings: size, theme, motion, save"),
+                          { 1202, 36, 30, 28 });
+    settings->onClick = [this] {
+        if (onSettings)
+            onSettings();
+    };
+}
+
+void Canvas::buildMain()
+{
+    auto& page = *pages[0];
+    const auto& t = theme();
+    const auto orange = t.orange, cobalt = t.cobalt, teal = t.teal, violet = t.violet, amber = t.amber;
+
+    // ============================================================ oscillators
+    // Each oscillator on one grid: wave keys in the title row, the big FREQUENCY on the left, FINE over PULSE WIDTH on
+    // the right, switches and the octave along the bottom. The octave names itself.
+    waveKey (page, P::osc1_saw, Key::Icon::saw, 230, 168, orange);
+    waveKey (page, P::osc1_pulse, Key::Icon::pulse, 270, 168, orange);
+    knob (page, P::osc1_freq, "FREQUENCY", 58, 130, 250, orange, true);
+    knob (page, P::osc1_fine, "FINE", 34, 264, 228, orange, true);
+    knob (page, P::osc1_pw, "PULSE WIDTH", 34, 264, 306, orange, false, 76.0f);
+    key (page, P::osc1_sync, "SYNC", 84, 362, 92, orange);
+    choice (page, P::osc1_oct, 227, 362, 74, orange)->prefix = "OCT";
+
+    waveKey (page, P::osc2_saw, Key::Icon::saw, 452, 168, cobalt);
+    waveKey (page, P::osc2_tri, Key::Icon::triangle, 492, 168, cobalt);
+    waveKey (page, P::osc2_pulse, Key::Icon::pulse, 532, 168, cobalt);
+    knob (page, P::osc2_freq, "FREQUENCY", 58, 392, 250, cobalt, true);
+    knob (page, P::osc2_fine, "FINE", 34, 526, 228, cobalt, true);
+    knob (page, P::osc2_pw, "PULSE WIDTH", 34, 526, 306, cobalt, false, 76.0f);
+    key (page, P::osc2_lofreq, "LO FREQ", 342, 362, 84, cobalt);
+    key (page, P::osc2_kbd, "KBD", 430, 362, 54, cobalt);
+    choice (page, P::osc2_oct, 489, 362, 74, cobalt)->prefix = "OCT";
+
+    // ============================================================ mixer
+    knob (page, P::mix_osc1, "OSC A", 40, 650, 198, orange);
+    knob (page, P::mix_osc2, "OSC B", 40, 728, 198, cobalt);
+    knob (page, P::mix_noise, "NOISE", 40, 650, 298, t.grey);
+    knob (page, P::mix_drive, "DRIVE", 40, 728, 298, amber);
+
+    // ============================================================ filter
+    knob (page, P::flt_cutoff, "CUTOFF", 64, 852, 208, orange);
+    knob (page, P::flt_reso, "RESONANCE", 42, 962, 194, orange, false, 84.0f);
+    knob (page, P::flt_env_amt, "ENV AMOUNT", 42, 1062, 194, orange, true, 96.0f);
+    group (page, P::flt_keytrack, { "OFF", "HALF", "FULL" }, 802, 302, 48, 4, orange);
+    choice (page, P::flt_model, 966, 302, 144, orange);
+    add (page, std::make_unique<FilterScreen> (state, live), { 802, 342, 308, 62 });
+
+    // ============================================================ voices
+    add (page, std::make_unique<VoiceCounter> (state, P::voice_count), { 1154, 160, 84, 56 });
+    key (page, P::unison, "UNISON", 1254, 166, 100, orange);
+    key (page, P::legato, "LEGATO", 1366, 166, 100, orange);
+    knob (page, P::glide, "GLIDE", 40, 1182, 270, cobalt);
+    knob (page, P::master_tune, "TUNE", 40, 1258, 270, cobalt, true);
+    knob (page, P::voice_detune, "DETUNE", 40, 1334, 270, cobalt, false, 72.0f);
+    knob (page, P::analog_age, "ANALOG AGE", 40, 1420, 270, amber, false, 94.0f);
+    add (page, std::make_unique<VoiceMeters> (live), { 1154, 330, 314, 72 });
+
+    // ============================================================ poly mod
+    key (page, P::pm_on, "ON", 206, 440, 60, orange);
+    knob (page, P::pm_fenv_amt, "FILTER ENV", 44, 112, 530, orange, false, 92.0f);
+    knob (page, P::pm_osc2_amt, "OSC B", 44, 222, 530, cobalt);
+    for (auto* k : { key (page, P::pm_dst_freqa, "FREQ A", 68, 616, 62, orange), key (page, P::pm_dst_pwa, "PW A", 136, 616, 62, orange),
+                     key (page, P::pm_dst_filter, "FILTER", 204, 616, 62, orange) })
+        k->ledPlace = Key::LedPlace::top;
+
+    // ============================================================ LFO and wheel-mod
+    {
+        // SAW, TRI and SQR combine (as on the classic poly): a key adds or removes its wave; S&H stands alone.
+        const Key::Icon icons[4] { Key::Icon::saw, Key::Icon::triangle, Key::Icon::square, Key::Icon::sampleHold };
+        const char* tips[4] { "LFO saw (combines with triangle and square)", "LFO triangle (combines with saw and square)",
+                              "LFO square (combines with saw and triangle)", "LFO sample and hold" };
+        for (int i = 0; i < 4; ++i)
+        {
+            auto* k = waveKey (page, {}, icons[i], 310 + 42 * i, 472, teal, 38, 28);
+            const int bit = lfoButtonBits[i];
+            k->setTooltip (tips[i]);
+            k->follow = [this, bit] { return (lfoMasks[juce::jlimit (0, 7, lfoWave.index())] & bit) != 0; };
+            k->onChange = [this, bit] (bool) {
+                const int mask = lfoMasks[juce::jlimit (0, 7, lfoWave.index())];
+                int next = bit;
+                if (bit != 8 && mask != 8)
+                    next = (mask ^ bit) == 0 ? mask : (mask ^ bit); // the last wave stays on
+                lfoWave.setIndex (lfoSettingFor (next));
+            };
+        }
+    }
+    auto* rate = knob (page, P::lfo_rate, "RATE", 52, 352, 560, teal);
+    rate->dimmed = [this] { return lfoSync.index() == 1; }; // synced: the NOTE sets the rate
+    knob (page, P::lfo_amount, "MATRIX AMT", 36, 446, 548, teal, false, 80.0f);
+    knob (page, P::lfo_delay, "DELAY", 36, 446, 640, teal);
+    key (page, P::lfo_sync, "SYNC", 310, 652, 84, teal);
+    choice (page, P::lfo_div, 310, 688, 84, teal)->dimmed = [this] { return lfoSync.index() == 0; };
+    knob (page, P::wm_mix, "SOURCE MIX", 34, 540, 528, teal, false, 72.0f);
+    knob (page, P::wm_amount, "INITIAL", 34, 614, 528, teal, false, 64.0f);
+    {
+        const char* ids[5] { P::wm_freq_a, P::wm_freq_b, P::wm_pw_a, P::wm_pw_b, P::wm_filter };
+        const char* labels[5] { "FREQ A", "FREQ B", "PW A", "PW B", "FILTER" };
+        for (int k = 0; k < 5; ++k)
+            key (page, ids[k], labels[k], 506, 578 + 30 * k, 132, teal);
+    }
+
+    // ============================================================ envelopes
+    {
+        const std::array<std::array<juce::String, 4>, 2> ids { { { P::fenv_a, P::fenv_d, P::fenv_s, P::fenv_r }, { P::aenv_a, P::aenv_d, P::aenv_s, P::aenv_r } } };
+        const char* labels[4] { "ATTACK", "DECAY", "SUSTAIN", "RELEASE" };
+        for (int e = 0; e < 2; ++e)
+        {
+            const int x0 = e == 0 ? 692 : 962;
+            const auto colour = e == 0 ? orange : cobalt;
+            for (int k = 0; k < 4; ++k)
+                knob (page, ids[static_cast<size_t> (e)][static_cast<size_t> (k)], labels[k], 32,
+                      juce::roundToInt (static_cast<float> (x0) + 42.75f + 57.5f * static_cast<float> (k)), 652, colour, false, 56.0f);
+            add (page, std::make_unique<EnvelopeScreen> (state, ids[static_cast<size_t> (e)], colour, e == 0, live), { x0 + 14, 506, 230, 94 });
+        }
+    }
+
+    // ============================================================ amplifier
+    // LEVEL on the left; then a 2 x 3 grid: what playing does (velocity, pressure) and where it sits (spread, pan, and
+    // the stereo mode as a key on the same row and label line as AFTERTOUCH).
+    add (page, std::make_unique<Fader3D> (state, P::amp_level, "LEVEL", orange), { 1262, 474, 56, 258 });
+    knob (page, P::amp_velocity, juce::String::fromUTF8 ("VEL \xe2\x80\xba AMP"), 36, 1360, 512, orange, false, 80.0f);
+    knob (page, P::flt_velocity, juce::String::fromUTF8 ("VEL \xe2\x80\xba FILTER"), 36, 1360, 598, orange, false, 80.0f);
+    knob (page, P::at_amount, "AFTERTOUCH", 36, 1360, 684, violet, false, 80.0f);
+    knob (page, P::voice_spread, "SPREAD", 36, 1434, 512, cobalt, false, 72.0f);
+    knob (page, P::voice_pan, "PAN", 36, 1434, 598, cobalt, true, 72.0f);
+    key (page, P::spread_mode, "BY VOICE", 1397, 670, 74, cobalt)->setTooltip ("Spread Mode: off keeps the image centred, on spreads the voices");
+}
+
+void Canvas::buildStrip()
+{
+    const auto& t = theme();
+    add (*this,
+         std::make_unique<Wheel3D> (
+             true, t.orange, [this] { return proc.getBendShown(); },
+             [this] (float v) {
+                 const int value = augur::pitchBendToMidi (v);
+                 proc.sendUiMidi (0xE0, value & 127, value >> 7);
+             }),
+         { 80, 798, 26, 117 });
+    add (*this,
+         std::make_unique<Wheel3D> (
+             false, t.cobalt, [this] { return proc.getModWheelShown(); },
+             [this] (float v) { proc.sendUiMidi (0xB0, 1, juce::jlimit (0, 127, juce::roundToInt (v * 127.0f))); }),
+         { 132, 798, 26, 117 });
+    add (*this, std::make_unique<Led> ("BEND", t.orange, [this] { return std::abs (proc.getBendShown()); }), { 196, 813, 48, 28 });
+    add (*this, std::make_unique<Led> ("MOD", t.cobalt, [this] { return proc.getModWheelShown(); }), { 262, 813, 48, 28 });
+    add (*this, std::make_unique<Led> ("AT", t.violet, [this] { return proc.getPressureShown(); }), { 196, 863, 48, 28 });
+    add (*this, std::make_unique<Led> ("GATE", t.teal, [this] { return proc.isGateShown() ? 1.0f : 0.0f; }), { 262, 863, 48, 28 });
+    add (*this, std::make_unique<HorizonScreen> (proc.getAudioTap(), [this] { return proc.getSampleRate(); }), { 388, 778, 760, 182 });
+    knob (*this, P::master_volume, "MASTER", 44, 1212, 846, t.orange);
+    const char* cats[6] { "BASS", "LEAD", "PAD", "PLUCK", "KEYS", "ARP" };
+    const char* names[6] { "Bass", "Lead", "Pad", "Pluck", "Keys", "Arp" };
+    for (int i = 0; i < 6; ++i)
+    {
+        auto* k = key (*this, {}, cats[i], 1262 + 62 * (i % 2), 800 + 38 * (i / 2), 56, i % 2 == 0 ? t.orange : t.cobalt);
+        k->toggles = false; // a browse action, not a state: no light
+        k->ledPlace = Key::LedPlace::none;
+        k->setTooltip (juce::String ("Browse the ") + names[i] + " sounds");
+        const juce::String category (names[i]);
+        k->onClick = [this, k, category] { showPresetMenu (k, category); };
+    }
+}
+
+void Canvas::buildFooter()
+{
+    const auto& t = theme();
+    themeGroup = group (*this, {}, { "WHITE", "DARK", "NEON" }, 1308, 993, 56, 4, t.orange, 26);
+    themeGroup->fontPx = 8.5f;
+    themeGroup->setSelected (static_cast<int> (themeId()));
+    themeGroup->onChange = [this] (int i) {
+        if (onTheme)
+            onTheme (static_cast<ThemeId> (i));
+    };
+    motionKey = key (*this, {}, "REDUCE MOTION", 1150, 993, 146, t.cobalt, 26);
+    motionKey->fontPx = 8.5f;
+    motionKey->setOn (reducedMotion);
+    motionKey->setTooltip ("Gentler motion: controls settle at once, the sea slows down");
+    motionKey->onChange = [this] (bool on) {
+        if (onReducedMotion)
+            onReducedMotion (on);
+    };
+}
+
+void Canvas::showTab (int index)
+{
+    index = juce::jlimit (0, numTabs - 1, index);
+    tab = index;
+    for (int i = 0; i < numTabs; ++i)
+        pages[static_cast<size_t> (i)]->setVisible (i == index);
+    if (tabs != nullptr)
+        tabs->setSelected (index);
+    background = {};
+    repaint();
+}
+
+void Canvas::themeChanged()
+{
+    background = {};
+    if (themeGroup != nullptr)
+        themeGroup->setSelected (static_cast<int> (themeId()));
+    if (motionKey != nullptr)
+        motionKey->setOn (reducedMotion);
+    // Colours are read from the theme when painting, but accents chosen at build time are kept per control: the
+    // section colours of each theme play the same roles, so a rebuild is not needed. Everything repaints.
+    std::function<void (juce::Component&)> repaintAll = [&] (juce::Component& c) {
+        c.repaint();
+        for (auto* child : c.getChildren())
+            repaintAll (*child);
+    };
+    repaintAll (*this);
+}
+
+void Canvas::tick (float dt)
+{
+    // What the instrument does, once per frame.
+    live.voiceCount = juce::jlimit (1, LiveState::maxVoices, juce::roundToInt (voiceCount.value()));
+    for (int v = 0; v < LiveState::maxVoices; ++v)
+    {
+        live.voiceLevel[static_cast<size_t> (v)] = proc.getVoiceLevel (v);
+        live.voiceNote[static_cast<size_t> (v)] = proc.getVoiceNote (v);
+    }
+    live.gate = proc.isGateShown();
+    int held = 0;
+    for (int n = 0; n < 128; ++n)
+        held += proc.isKeyHeld (n) ? 1 : 0;
+    if (held > lastHeld)
+        ++live.noteOns;
+    lastHeld = held;
+
+    for (auto* a : animated)
+        a->animate (dt);
+}
+
+void Canvas::showPresetMenu (juce::Component* target, const juce::String& category)
+{
+    auto& presets = proc.getPresets();
+    const auto current = presets.getCurrentName();
+    juce::PopupMenu menu;
+    constexpr int userBase = 100000, saveId = 200000;
+    if (category.isNotEmpty())
+    {
+        menu.addSectionHeader (category.toUpperCase());
+        for (int i = 0; i < presets.getNumFactoryPresets(); ++i)
+            if (presets.getFactoryCategory (i).equalsIgnoreCase (category))
+                menu.addItem (i + 1, presets.getFactoryName (i), true, presets.getFactoryName (i) == current);
+    }
+    else
+    {
+        juce::StringArray order;
+        for (int i = 0; i < presets.getNumFactoryPresets(); ++i)
+            order.addIfNotAlreadyThere (presets.getFactoryCategory (i));
+        for (const auto& c : order)
+        {
+            juce::PopupMenu sub;
+            bool holdsCurrent = false;
+            for (int i = 0; i < presets.getNumFactoryPresets(); ++i)
+                if (presets.getFactoryCategory (i) == c)
+                {
+                    const bool isCurrent = presets.getFactoryName (i) == current;
+                    holdsCurrent = holdsCurrent || isCurrent;
+                    sub.addItem (i + 1, presets.getFactoryName (i), true, isCurrent);
+                }
+            menu.addSubMenu (c, sub, true, nullptr, holdsCurrent);
+        }
+        const auto user = presets.getUserPresets();
+        if (! user.isEmpty())
+        {
+            juce::PopupMenu sub;
+            for (int i = 0; i < user.size(); ++i)
+            {
+                const auto name = user[i].getFileNameWithoutExtension();
+                sub.addItem (userBase + i, name, true, name == current);
+            }
+            menu.addSeparator();
+            menu.addSubMenu ("USER", sub);
+        }
+        menu.addSeparator();
+        menu.addItem (saveId, "Save as a user preset...");
+    }
+    juce::Component::SafePointer<Canvas> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [safe] (int result) {
+        if (safe == nullptr || result <= 0)
+            return;
+        auto& pm = safe->proc.getPresets();
+        if (result == saveId)
+        {
+            if (safe->onSave)
+                safe->onSave();
+            return;
+        }
+        if (result >= userBase)
+        {
+            const auto user = pm.getUserPresets();
+            if (result - userBase < user.size())
+                pm.loadUser (user[result - userBase]);
+            return;
+        }
+        pm.loadFactory (result - 1);
+    });
+}
+
+void Canvas::paint (juce::Graphics& g)
+{
+    if (frameLog != juce::File())
+        frameStart = juce::Time::getHighResolutionTicks();
+    LayoutScope scope (this, "panel");
+    background.draw (g, {}, width, height, [this] (juce::Graphics& cg) { paintBackground (cg); });
+}
+
+void Canvas::paintOverChildren (juce::Graphics& g)
+{
+    if (frameLog == juce::File() || frameStart == 0)
+        return;
+    const double ms = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - frameStart) * 1000.0;
+    frameStart = 0;
+    frameSum += ms;
+    frameWorst = juce::jmax (frameWorst, ms);
+    if (++frameCount < 150)
+        return;
+    frameLog.appendText (juce::String (frameCount) + " frames at " + juce::String (g.getInternalContext().getPhysicalPixelScaleFactor(), 2) + "x, "
+                         + themeName (themeId ()) + ", tab " + juce::String (tab) + ": mean " + juce::String (frameSum / frameCount, 3) + " ms, worst "
+                         + juce::String (frameWorst, 3) + " ms\n");
+    frameSum = frameWorst = 0.0;
+    frameCount = 0;
+}
+
+void Canvas::paintBackground (juce::Graphics& g)
+{
+    const auto& t = theme();
+    const float w = static_cast<float> (width), h = static_cast<float> (height);
+    g.setGradientFill (juce::ColourGradient (t.deskTop, 0.0f, 0.0f, t.deskBottom, 0.0f, h, false));
+    g.fillAll();
+    // A broad light over the instrument, and a fine dot grid in the desk.
+    g.setGradientFill (juce::ColourGradient (t.deskGlow.withAlpha (t.dark ? 0.35f : 0.8f), w * 0.5f, h * 0.18f, t.deskGlow.withAlpha (0.0f), w * 0.5f,
+                                             h * 0.95f, true));
+    g.fillAll();
+    if (t.neon)
+    {
+        // NEON: a second, cold light from the lower right.
+        g.setGradientFill (juce::ColourGradient (t.deskGlow2.withAlpha (0.4f), w * 0.85f, h * 0.9f, t.deskGlow2.withAlpha (0.0f), w * 0.4f, h * 0.4f, true));
+        g.fillAll();
+    }
+    g.setColour ((t.dark ? juce::Colours::white : t.shadow).withAlpha (t.dark ? 0.035f : 0.045f));
+    for (float y = 8.0f; y < h; y += 12.0f)
+        for (float x = 8.0f; x < w; x += 12.0f)
+            g.fillRect (x, y, 1.0f, 1.0f);
+
+    // Header.
+    drawAugurLogo (g, 52.0f, 22.0f);
+    drawCaption (g, "PRESET", { 500.0f, 77.0f, 280.0f, 11.0f }, juce::Justification::centred);
+    g.setColour (t.slabEdge);
+    g.fillRect (1262.0f, 32.0f, 1.0f, 40.0f);
+    drawBrand (g, { 1276.0f, 24.0f, 208.0f, 52.0f }, false, juce::RectanglePlacement::xRight | juce::RectanglePlacement::yMid);
+    {
+        juce::ColourGradient rule (t.slabEdge, 52.0f, 0.0f, t.slabEdge, w - 52.0f, 0.0f, false);
+        rule.addColour (0.5, t.orange.withAlpha (t.dark ? 0.6f : 0.45f));
+        g.setGradientFill (rule);
+        g.fillRect (52.0f, 100.0f, w - 104.0f, 1.0f);
+    }
+
+    // The open page's sections.
+    if (tab == 0)
+    {
+        drawSlab (g, { 52, 116, 540, 299 }, "OSCILLATORS", t.orange);
+        drawWell (g, { 68, 160, 246, 240 }, 11.0f, "OSC A", t.orange);
+        drawWell (g, { 330, 160, 246, 240 }, 11.0f, "OSC B", t.cobalt);
+        drawSlab (g, { 604, 116, 170, 299 }, "MIXER", t.orange);
+        drawSlab (g, { 786, 116, 340, 299 }, "FILTER", t.orange);
+        drawCaption (g, "KEYBOARD TRACK", { 802.0f, 284.0f, 150.0f, 12.0f });
+        drawCaption (g, "MODEL", { 966.0f, 284.0f, 140.0f, 12.0f });
+        drawSlab (g, { 1138, 116, 346, 299 }, "VOICES", t.cobalt);
+        drawSlab (g, { 52, 428, 230, 320 }, "POLY MOD", t.orange, 196.0f);
+        drawCaption (g, "SOURCES", { 68.0f, 477.0f, 160.0f, 12.0f });
+        drawCaption (g, "DESTINATIONS", { 68.0f, 599.0f, 160.0f, 12.0f });
+        drawNote (g, "Per voice and at audio rate: the filter envelope and OSC B move OSC A's pitch, its pulse width and the cutoff.",
+                  { 68.0f, 656.0f, 200.0f, 78.0f });
+        drawSlab (g, { 294, 428, 370, 320 }, "LFO", t.teal);
+        drawWell (g, { 496, 472, 152, 262 }, 11.0f, "WHEEL-MOD", t.teal);
+        drawSlab (g, { 676, 428, 560, 320 }, "ENVELOPES", t.orange);
+        drawWell (g, { 692, 472, 258, 262 }, 11.0f, "FILTER", t.orange);
+        drawWell (g, { 962, 472, 258, 262 }, 11.0f, "AMPLIFIER", t.cobalt);
+        drawSlab (g, { 1248, 428, 236, 320 }, "AMPLIFIER", t.orange);
+        {
+            // Named like the knobs beside it: on AFTERTOUCH's label line.
+            LayoutScope s (nullptr, "caption STEREO");
+            drawText (g, "STEREO", { 1398.0f, 715.0f, 72.0f, 18.0f }, Fonts::jost (8.5f, true, 0.08f), t.label, juce::Justification::centredTop);
+        }
+    }
+    else
+    {
+        // Pages still to be built in the SPATIAL look (S2, S3): said plainly, on the page itself.
+        const char* titles[numTabs] { "MAIN", "MODULATION", "ARPEGGIATOR", "VOICE", "EFFECTS", "AUGURY" };
+        const auto accent = tab == 1 ? t.teal : (tab == 3 ? t.cobalt : (tab == 5 ? t.violet : t.orange));
+        drawSlab (g, { 52, 116, 1432, 632 }, titles[tab], accent);
+        LayoutScope s (nullptr, "page note");
+        drawText (g, "This page comes to the SPATIAL preview in the next step.", { 152.0f, 380.0f, 1232.0f, 30.0f }, Fonts::light (20.0f, 0.02f), t.ink,
+                  juce::Justification::centred);
+        drawText (g, "Its settings keep working: AUGUR-5 edits them, and this preview plays them.", { 152.0f, 420.0f, 1232.0f, 20.0f },
+                  Fonts::jost (11.0f, false, 0.04f), t.caption, juce::Justification::centred);
+    }
+
+    // Performance strip.
+    drawSlab (g, { 52, 764, 1432, 224 }, {}, t.orange);
+    drawCaption (g, "PITCH", { 68.0f, 924.0f, 50.0f, 12.0f }, juce::Justification::centred);
+    drawCaption (g, "MOD", { 120.0f, 924.0f, 50.0f, 12.0f }, juce::Justification::centred);
+    for (float x : { 372.0f, 1164.0f, 1390.0f })
+    {
+        juce::ColourGradient line (t.slabEdge.withAlpha (0.0f), 0.0f, 784.0f, t.slabEdge.withAlpha (0.0f), 0.0f, 968.0f, false);
+        line.addColour (0.5, t.dark ? juce::Colour (0x30ffffff) : t.shadow.withAlpha (0.14f));
+        g.setGradientFill (line);
+        g.fillRect (x, 784.0f, 1.0f, 184.0f);
+    }
+    drawCaption (g, "OUTPUT", { 1180.0f, 792.0f, 64.0f, 12.0f }, juce::Justification::centred);
+    drawCaption (g, "SOUNDS", { 1262.0f, 784.0f, 118.0f, 12.0f }, juce::Justification::centred);
+    {
+        LayoutScope s (nullptr, "hint");
+        drawText (g, juce::String::fromUTF8 ("click a sound family to browse it  \xc2\xb7  the sea swells with the live spectrum, 30 Hz \xe2\x80\x93 16 kHz"),
+                  { 388.0f, 963.0f, 760.0f, 12.0f }, Fonts::jost (8.0f, false, 0.08f), t.caption, juce::Justification::centred);
+    }
+    drawBrand (g, { 1401.0f, 806.0f, 72.0f, 140.0f }, true, juce::RectanglePlacement::centred);
+
+    // Footer.
+    {
+        LayoutScope s (nullptr, "footer");
+        drawText (g, "ANALOG SOUL  /  DIGITAL PRECISION", { 52.0f, 996.0f, 400.0f, 18.0f }, Fonts::jost (8.5f, false, 0.3f), t.caption,
+                  juce::Justification::centredLeft);
+        drawText (g, "SPATIAL PREVIEW", { 900.0f, 996.0f, 230.0f, 18.0f }, Fonts::jost (8.5f, true, 0.3f), t.caption, juce::Justification::centredRight);
+    }
+}
+
+//==============================================================================
+// SpatialEditor
+
+SpatialEditor::SpatialEditor (Augur5Processor& p) : AudioProcessorEditor (p), processor (p), canvas (p)
+{
+    if (! settingsLoaded)
+    {
+        settingsLoaded = true;
+        setTheme (loadSavedTheme());
+        reducedMotion = loadSavedReducedMotion();
+        canvas.themeChanged();
+    }
+    refreshLook (look);
+    setLookAndFeel (&look);
+    openEditors().push_back (this);
+    addAndMakeVisible (canvas);
+    canvas.addMouseListener (this, true);
+    canvas.onSettings = [this] { showSettingsMenu(); };
+    canvas.onSave = [this] { showSaveDialog(); };
+    canvas.onTheme = [] (ThemeId id) { applyTheme (id); };
+    canvas.onReducedMotion = [] (bool on) {
+        reducedMotion = on;
+        saveSettings (themeId(), on);
+        for (auto* e : openEditors())
+            e->canvas.themeChanged();
+    };
+
+    setResizable (true, true);
+    setResizeLimits (Canvas::width * 2 / 5, Canvas::height * 2 / 5, Canvas::width * 2, Canvas::height * 2);
+    if (auto* c = getConstrainer())
+        c->setFixedAspectRatio (static_cast<double> (Canvas::width) / Canvas::height);
+    setScale (p.isUiScaleChosen() ? juce::jmin (p.getUiScale(), fitScale()) : fitScale());
+    lastTick = juce::Time::getMillisecondCounter();
+    startTimerHz (30);
+}
+
+SpatialEditor::~SpatialEditor()
+{
+    stopTimer();
+    auto& editors = openEditors();
+    editors.erase (std::remove (editors.begin(), editors.end(), this), editors.end());
+    canvas.removeMouseListener (this);
+    setLookAndFeel (nullptr);
+}
+
+void SpatialEditor::applyTheme (ThemeId id)
+{
+    setTheme (id);
+    saveSettings (id, reducedMotion);
+    for (auto* e : openEditors())
+    {
+        refreshLook (e->look);
+        e->canvas.themeChanged();
+        e->repaint();
+    }
+}
+
+float SpatialEditor::fitScale() const
+{
+    float scale = 1.0f;
+    if (const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+    {
+        const auto area = display->userBounds; // without the taskbar; minus the window's title bar
+        scale = juce::jmin (static_cast<float> (area.getWidth() - 24) / Canvas::width, static_cast<float> (area.getHeight() - 48) / Canvas::height);
+    }
+    return juce::jlimit (0.4f, 1.25f, scale);
+}
+
+void SpatialEditor::setScale (float scale)
+{
+    scale = juce::jlimit (0.4f, 2.0f, scale);
+    setSize (juce::roundToInt (Canvas::width * scale), juce::roundToInt (Canvas::height * scale));
+}
+
+void SpatialEditor::paint (juce::Graphics& g) { g.fillAll (theme().deskBottom); }
+
+void SpatialEditor::resized()
+{
+    const float scale = static_cast<float> (getWidth()) / Canvas::width;
+    canvas.setTransform (juce::AffineTransform::scale (scale));
+    canvas.setBounds (0, 0, Canvas::width, Canvas::height);
+    processor.setUiScale (scale);
+}
+
+void SpatialEditor::mouseDown (const juce::MouseEvent&)
+{
+    processor.getUndoManager().beginNewTransaction(); // every click-drag gesture is one undo step
+}
+
+void SpatialEditor::timerCallback()
+{
+    const auto now = juce::Time::getMillisecondCounter();
+    const float dt = juce::jlimit (0.001f, 0.1f, static_cast<float> (now - lastTick) / 1000.0f);
+    lastTick = now;
+    canvas.tick (dt);
+}
+
+void SpatialEditor::showSettingsMenu()
+{
+    juce::PopupMenu size;
+    const float current = static_cast<float> (getWidth()) / Canvas::width;
+    for (int pct : { 60, 75, 90, 100, 125, 150, 175, 200 })
+        size.addItem (pct, juce::String (pct) + " %", true, std::abs (current * 100.0f - static_cast<float> (pct)) < 0.6f);
+    size.addSeparator();
+    size.addItem (1, "Fit to the screen");
+    juce::PopupMenu themes;
+    for (int i = 0; i < numThemes; ++i)
+        themes.addItem (1000 + i, themeName (static_cast<ThemeId> (i)), true, static_cast<int> (themeId()) == i);
+    juce::PopupMenu menu;
+    menu.addSubMenu ("Size", size);
+    menu.addSubMenu ("Theme", themes);
+    menu.addItem (2000, "Reduce motion", true, reducedMotion);
+    menu.addSeparator();
+    menu.addItem (3000, "Save as a user preset...");
+    juce::Component::SafePointer<SpatialEditor> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [safe] (int r) {
+        if (safe == nullptr || r <= 0)
+            return;
+        if (r == 1)
+        {
+            safe->processor.setUiScaleChosen (false);
+            safe->setScale (safe->fitScale());
+        }
+        else if (r >= 60 && r <= 200)
+        {
+            safe->processor.setUiScaleChosen (true);
+            safe->setScale (static_cast<float> (r) / 100.0f);
+        }
+        else if (r >= 1000 && r < 1000 + numThemes)
+            applyTheme (static_cast<ThemeId> (r - 1000));
+        else if (r == 2000)
+            safe->canvas.onReducedMotion (! reducedMotion);
+        else if (r == 3000)
+            safe->showSaveDialog();
+    });
+}
+
+void SpatialEditor::showSaveDialog()
+{
+    saveDialog = std::make_unique<juce::AlertWindow> ("Save preset", "Preset name:", juce::MessageBoxIconType::NoIcon, this);
+    saveDialog->addTextEditor ("name", processor.getPresets().getCurrentName());
+    saveDialog->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    saveDialog->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<SpatialEditor> safe (this);
+    saveDialog->enterModalState (true, juce::ModalCallbackFunction::create ([safe] (int result) {
+        if (safe == nullptr)
+            return;
+        if (result == 1 && safe->saveDialog != nullptr)
+            safe->processor.getPresets().saveUser (safe->saveDialog->getTextEditorContents ("name"));
+        safe->saveDialog.reset();
+    }), false);
+}
+
+} // namespace augur5::spatial

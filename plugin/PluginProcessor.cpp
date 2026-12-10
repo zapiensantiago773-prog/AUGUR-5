@@ -1,6 +1,10 @@
 #include "PluginProcessor.h"
 #include "Util/MidiValues.h"
-#include "PluginEditor.h"
+#if AUGUR_SPATIAL
+    #include "spatial/SpatialEditor.h" // AUGUR-5 SPATIAL: the preview plugin with the 3D interface
+#else
+    #include "PluginEditor.h"
+#endif
 #include "LegacyEffects.h"
 #include "Parameters.h"
 
@@ -483,7 +487,11 @@ void Augur5Processor::warmUpEngine()
 
 juce::AudioProcessorEditor* Augur5Processor::createEditor()
 {
+#if AUGUR_SPATIAL
+    return new augur5::spatial::SpatialEditor (*this);
+#else
     return new Augur5Editor (*this);
+#endif
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

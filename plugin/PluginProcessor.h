@@ -51,6 +51,7 @@ public:
     void redo();
     augur5::PresetManager& getPresets() noexcept { return presets; }
     float getVoiceLevel (int v) const noexcept { return engine->getVoiceLevel (v); }
+    int getVoiceNote (int v) const noexcept { return engine->getVoiceNote (v); } // -1 = silent (displays)
     const augur::SynthEngine& getEngine() const noexcept { return *engine; }
     augur5::AuguryModel& getAugury() noexcept { return augury; }
     augur5::AudioTap& getAudioTap() noexcept { return audioTap; }

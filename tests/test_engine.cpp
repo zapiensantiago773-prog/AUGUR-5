@@ -148,6 +148,32 @@ TEST_CASE ("Poly mode never uses more voices than VOICES", "[engine][voices]")
     CHECK (active == 5);
 }
 
+TEST_CASE ("Each sounding voice reports its note for the displays, a silent one -1", "[engine][voices]")
+{
+    auto e = std::make_unique<SynthEngine>();
+    e->prepare (48000.0);
+    SynthParams p;
+    p.voiceCount = 5;
+    e->setParams (p);
+    std::vector<float> l (256), r (256);
+    for (int v = 0; v < SynthEngine::maxVoices; ++v)
+        CHECK (e->getVoiceNote (v) == -1);
+    e->noteOn (60, 1.0f);
+    e->noteOn (67, 1.0f);
+    e->process (l.data(), r.data(), 256);
+    int found60 = 0, found67 = 0, silent = 0;
+    for (int v = 0; v < SynthEngine::maxVoices; ++v)
+    {
+        const int n = e->getVoiceNote (v);
+        found60 += n == 60 ? 1 : 0;
+        found67 += n == 67 ? 1 : 0;
+        silent += n == -1 ? 1 : 0;
+    }
+    CHECK (found60 == 1);
+    CHECK (found67 == 1);
+    CHECK (silent == SynthEngine::maxVoices - 2);
+}
+
 TEST_CASE ("Sustain pedal holds released notes until it is lifted", "[engine][midi]")
 {
     auto e = std::make_unique<SynthEngine>();

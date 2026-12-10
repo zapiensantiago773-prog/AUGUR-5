@@ -78,6 +78,8 @@ public:
     float getEchoHeadMs() const noexcept { return echoHeadMeter.load (std::memory_order_relaxed); }
     double getTempo() const noexcept { return tempoMeter.load (std::memory_order_relaxed); }
     float getVoiceLevel (int voice) const noexcept { return voiceLevels[static_cast<size_t> (voice)].load (std::memory_order_relaxed); }
+    // The MIDI note a voice plays (-1 when silent): for displays, stored with the levels once per block.
+    int getVoiceNote (int voice) const noexcept { return voiceNotes[static_cast<size_t> (voice)].load (std::memory_order_relaxed); }
 
 private:
     void controlUpdate() noexcept;
@@ -134,6 +136,7 @@ private:
     float fadeInPos = 1.0f, fadeInStep = 1.0f;
     std::array<LadderFilter, 4> spareFilters; // idle lanes of a partly filled SIMD group
     std::array<std::atomic<float>, maxVoices> voiceLevels {};
+    std::array<std::atomic<int>, maxVoices> voiceNotes {};
     // A voice that sounds at any point of a control chunk renders to the end of that chunk, also after its release ends
     // (silent: its gain is 0). Its noise and oscillators then advance the same number of samples however the host
     // slices its blocks; stopping at the end of the segment made the next note on that voice depend on the block sizes.
