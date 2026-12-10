@@ -393,6 +393,12 @@ void recordShape (juce::Rectangle<float> localBox)
         shapeLog().push_back ({ scopeOwner, localBox + scopeOffset });
 }
 
+void recordArea (juce::Rectangle<float> localBox, const juce::String& name, float margin)
+{
+    if (recording)
+        areaLog().push_back ({ name, localBox + scopeOffset, margin });
+}
+
 LayoutScope::LayoutScope (const juce::Component* c, const juce::String& owner) : savedOffset (scopeOffset), savedOwner (scopeOwner)
 {
     if (c != nullptr && layoutRoot != nullptr)
@@ -704,8 +710,9 @@ void drawNote (juce::Graphics& g, const juce::String& text, juce::Rectangle<floa
         juce::GlyphArrangement ga;
         ga.addFittedText (Fonts::jost (10.0f, false, 0.02f), text, r.getX(), r.getY(), r.getWidth(), r.getHeight(), juce::Justification::topLeft, 8, 1.0f);
         LayoutScope scope (nullptr, "note");
-        // Visible: the note's own box (drawFittedText ends a note that runs longer with an ellipsis).
-        textLog().push_back ({ "note", text.substring (0, 24) + "...", ga.getBoundingBox (0, -1, true) + scopeOffset, 1.0f,
+        // Visible: the note's own box (drawFittedText ends a note that runs longer with an ellipsis). The ink only: a space
+        // that ends a wrapped line may sit past the edge without showing.
+        textLog().push_back ({ "note", text.substring (0, 24) + "...", ga.getBoundingBox (0, -1, false) + scopeOffset, 1.0f,
                                r.getIntersection (g.getClipBounds().toFloat()) + scopeOffset });
     }
 }

@@ -116,6 +116,8 @@ std::vector<TextRecord>& textLog();
 std::vector<ShapeRecord>& shapeLog();
 std::vector<AreaRecord>& areaLog();
 void recordShape (juce::Rectangle<float> localBox);
+// A control that holds others (an effect unit and its ON key): what sits in it keeps `margin` from its edges.
+void recordArea (juce::Rectangle<float> localBox, const juce::String& name, float margin);
 
 // Sets who owns what is drawn next and where its origin sits in the canvas (restored on destruction).
 class LayoutScope

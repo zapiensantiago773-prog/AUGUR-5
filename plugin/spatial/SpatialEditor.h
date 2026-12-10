@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Screens.h"
+#include "Pages.h"
 
 #include "../PluginProcessor.h"
 
@@ -26,11 +26,16 @@ public:
     // After a theme change: the cached pictures are drawn again.
     void themeChanged();
 
-    std::function<void()> onSettings, onSave;
     std::function<void (ThemeId)> onTheme;
     std::function<void (bool)> onReducedMotion;
-    // Opens the menu of sounds (all of them, or one family's), under `target`.
-    void showPresetMenu (juce::Component* target, const juce::String& category = {});
+
+    // The PRESETS and SETTINGS panels (the editor gives them its dialogs; tools build them without).
+    void buildPanels (PresetPanel::Actions presetActions, SettingsPanel::Actions settingsActions);
+    void openPresets (const juce::String& category = {}); // all collections, or the FACTORY family named
+    void openSettings();
+    void closePanels();
+    Panel* openPanel() const; // the panel on screen, if any
+    void showEffect (int id);  // the FX page's editor for that effect (0..7 the rack units, 8 FUZZ)
 
 private:
     void paintBackground (juce::Graphics&);
@@ -39,6 +44,9 @@ private:
     void buildMod();
     void buildArp();
     void buildVoice();
+    void buildFx();
+    void buildAugury();
+    void selectFx (int id);
     void buildStrip();
     void buildFooter();
 
@@ -74,6 +82,12 @@ private:
     PianoKeys* keyboard = nullptr;
     KeyGroup* themeGroup = nullptr;
     Key* motionKey = nullptr;
+    FxLive fxLive;
+    FxRack* fxRack = nullptr;
+    FxScreen* fxScreen = nullptr;
+    std::array<juce::Component*, fx::count> fxEditors {};
+    OmenAmount* omenAmount = nullptr;
+    std::array<Key*, AuguryModel::numGroups> omenLocks {};
 
     // Frame meter (only with AUGUR_SPATIAL_FRAMES=<file>): every paint of the canvas, its children included, timed on
     // the message thread with the host's own renderer; the mean and the worst of every 150 frames go to the file.
@@ -81,6 +95,10 @@ private:
     juce::int64 frameStart = 0;
     double frameSum = 0.0, frameWorst = 0.0;
     int frameCount = 0;
+
+    // Last: removed from the canvas before anything else goes.
+    std::unique_ptr<PresetPanel> presetPanel;
+    std::unique_ptr<SettingsPanel> settingsPanel;
 };
 
 // The editor: the canvas scaled to the window (fixed 3:2), the frame timer, undo steps per gesture.
@@ -100,8 +118,9 @@ public:
 
 private:
     void timerCallback() override;
-    void showSettingsMenu();
     void showSaveDialog();
+    void showInstallPackDialog();
+    void showAddFolderDialog();
     static void applyTheme (ThemeId id);
 
     Augur5Processor& processor;
@@ -109,6 +128,7 @@ private:
     Canvas canvas;
     juce::TooltipWindow tooltips { this, 600 };
     std::unique_ptr<juce::AlertWindow> saveDialog;
+    std::unique_ptr<juce::FileChooser> packChooser;
     juce::uint32 lastTick = 0;
 };
 

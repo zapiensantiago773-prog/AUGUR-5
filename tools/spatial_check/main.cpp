@@ -2,20 +2,29 @@
 //   augur_spatial_check --check-layout report.txt                every tab in every theme: text over text or over a
 //                                                                 control, squeezed or clipped text, too little room,
 //                                                                 too near a section's edge. Exit code = issues.
-//   augur_spatial_check --snapshot out.png <theme 0-2> <scale> [tab] [demo]   a picture after 1 s of the chord; demo:
+//   augur_spatial_check --snapshot out.png <theme 0-2> <scale> [tab] [demo]   a picture after 1 s of the chord (tab 6:
+//                                                                 PRESETS, 7: SETTINGS; fx<n>: FX page on effect n); demo:
 //                                                                 the arpeggiator on and routes in the matrix
 //   augur_spatial_check --bench report.txt <scale>               milliseconds per frame: the whole canvas, the horizon
 //                                                                 (its own thread in the plugin) and the rest
 //   augur_spatial_check --bench-page report.txt <scale> <tab> [native]   each control of a page on its own, demo running:
 //                                                                 what a frame costs where only the moving ones repaint
+//   augur_spatial_check --ui-load <seconds> <scale> <tab> <instances> [idle]   that many instances with their editors
+//                                                                 open in real windows: message-thread and process CPU
 
 #include "PluginProcessor.h"
 #include "spatial/SpatialEditor.h"
+#include "../preset_audit/ThreadCpu.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <thread>
 #include <typeinfo>
+#include <vector>
 
 namespace
 {
@@ -55,6 +64,7 @@ struct Rig
             set ("mm7_dst", 7.0f);
         }
         canvas = std::make_unique<Canvas> (processor);
+        canvas->buildPanels ({}, {});
         juce::MidiBuffer midi;
         for (int note : { 48, 52, 55, 60, 64 })
             midi.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0);
@@ -98,12 +108,33 @@ int runCheck (const juce::String& outPath)
         rig.canvas->themeChanged();
         for (int tab = 0; tab < Canvas::numTabs; ++tab)
         {
-            rig.canvas->showTab (tab);
+            // The FX page once per effect: each has its own controls.
+            for (int effect = 0; effect < (tab == 4 ? fx::count : 1); ++effect)
+            {
+                rig.canvas->showTab (tab);
+                if (tab == 4)
+                    rig.canvas->showEffect (effect);
+                rig.run (0.1);
+                juce::String report;
+                const int issues = checkLayout (*rig.canvas, report);
+                total += issues;
+                all << themeName (static_cast<ThemeId> (th)) << " / tab " << tab << (tab == 4 ? juce::String (" / ") + fx::title (effect) : juce::String())
+                    << "\n" << report << "\n";
+            }
+        }
+        // The two panels, over the instrument.
+        for (int panel = 0; panel < 2; ++panel)
+        {
+            if (panel == 0)
+                rig.canvas->openPresets();
+            else
+                rig.canvas->openSettings();
             rig.run (0.1);
             juce::String report;
             const int issues = checkLayout (*rig.canvas, report);
             total += issues;
-            all << themeName (static_cast<ThemeId> (th)) << " / tab " << tab << "\n" << report << "\n";
+            all << themeName (static_cast<ThemeId> (th)) << (panel == 0 ? " / PRESETS" : " / SETTINGS") << "\n" << report << "\n";
+            rig.canvas->closePanels();
         }
     }
     all << "TOTAL " << total << " issue(s)\n";
@@ -113,14 +144,21 @@ int runCheck (const juce::String& outPath)
 }
 
 // tab -1: the horizon screen alone (its pixels at the scale).
-int runSnapshot (const juce::String& path, int themeIndex, float scale, int tab, bool demo)
+int runSnapshot (const juce::String& path, int themeIndex, float scale, int tab, bool demo, int effect)
 {
     // Built in WHITE, then switched (as a user does): the picture shows that the controls follow the theme.
     Rig rig (ThemeId::white, demo);
     setTheme (static_cast<ThemeId> (juce::jlimit (0, numThemes - 1, themeIndex)));
     rig.canvas->themeChanged();
-    rig.canvas->showTab (juce::jmax (0, tab));
+    rig.canvas->showTab (juce::jlimit (0, Canvas::numTabs - 1, tab));
+    if (effect >= 0)
+        rig.canvas->showEffect (effect);
     rig.run (1.0);
+    if (tab == Canvas::numTabs)
+        rig.canvas->openPresets(); // tab 6: the PRESETS panel
+    else if (tab == Canvas::numTabs + 1)
+        rig.canvas->openSettings(); // tab 7: the SETTINGS panel
+    rig.run (0.2);
     const auto area = tab >= 0 ? rig.canvas->getLocalBounds() : juce::Rectangle<int> (388, 778, 760, 182);
     const auto img = rig.canvas->createComponentSnapshot (area, true, scale);
     juce::File file (juce::File::getCurrentWorkingDirectory().getChildFile (path));
@@ -354,6 +392,87 @@ int runUploadBench (int w, int h)
               << " ms, kept native refreshed " << juce::String (c, 2) << " ms, empty frame " << juce::String (d, 2) << " ms" << std::endl;
     return 0;
 }
+
+// --ui-load <seconds> <scale, 0 = as it opens> <tab> <instances> [idle]: that many plugin instances, each with its
+// editor open in a real window, as a host shows them. One real-time audio thread plays a five-note chord on every
+// instance in turn (as a host's audio thread does), unless idle. Reports the message thread's CPU (the thread the
+// host's own interface runs on, Ableton Live's included), the process minus audio (adds the horizon threads) and audio.
+int runUiLoad (double seconds, float scale, int tab, int instances, bool play)
+{
+    constexpr double sr = 48000.0;
+    constexpr int block = 256;
+    std::vector<std::unique_ptr<Augur5Processor>> procs;
+    for (int i = 0; i < instances; ++i)
+    {
+        procs.push_back (std::make_unique<Augur5Processor>());
+        procs.back()->setPlayConfigDetails (0, 2, sr, block);
+        procs.back()->prepareToPlay (sr, block);
+    }
+
+    std::atomic<bool> running { true };
+    std::atomic<double> audioCpuNow { 0.0 };
+    std::thread audio;
+    if (play)
+        audio = std::thread ([&] {
+            juce::AudioBuffer<float> buffer (2, block);
+            std::vector<juce::MidiBuffer> midi (procs.size());
+            for (auto& m : midi)
+                for (const int n : { 48, 52, 55, 60, 64 })
+                    m.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
+            const auto period = std::chrono::microseconds (static_cast<long long> (1.0e6 * block / sr));
+            auto next = std::chrono::steady_clock::now();
+            while (running.load())
+            {
+                for (size_t i = 0; i < procs.size(); ++i)
+                {
+                    buffer.clear();
+                    procs[i]->processBlock (buffer, midi[i]);
+                    midi[i].clear();
+                }
+                audioCpuNow = augur::tools::threadCpuSeconds();
+                next += period;
+                std::this_thread::sleep_until (next);
+            }
+        });
+
+    std::vector<SpatialEditor*> editors;
+    for (int i = 0; i < instances; ++i)
+    {
+        auto* editor = dynamic_cast<SpatialEditor*> (procs[(size_t) i]->createEditorIfNeeded());
+        editor->setScale (scale > 0.0f ? scale : editor->fitScale());
+        editor->getCanvas().showTab (tab);
+        editor->addToDesktop (juce::ComponentPeer::windowHasTitleBar);
+        editor->setTopLeftPosition (20 + 36 * i, 40 + 28 * i); // cascaded: every window keeps a visible edge
+        editor->setVisible (true);
+        editors.push_back (editor);
+    }
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (1500); // first paint, caches, settle
+
+    const double wall0 = juce::Time::getMillisecondCounterHiRes();
+    const double main0 = augur::tools::threadCpuSeconds(), all0 = augur::tools::processCpuSeconds(), audio0 = audioCpuNow.load();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (static_cast<int> (seconds * 1000.0));
+    const double wall = (juce::Time::getMillisecondCounterHiRes() - wall0) * 0.001;
+    const double mainCpu = augur::tools::threadCpuSeconds() - main0;
+    const double allCpu = augur::tools::processCpuSeconds() - all0;
+    const double audioCpu = audioCpuNow.load() - audio0;
+    running = false;
+    if (audio.joinable())
+        audio.join();
+
+    const auto* peer = editors.front()->getPeer();
+    std::printf ("ui-load %s, %d instance%s, tab %d, window %.0f%% x display %.0f%%: message thread %5.1f %%, process (minus audio) %5.1f %%, audio %4.1f %%\n",
+                 play ? "playing" : "idle", instances, instances == 1 ? "" : "s", tab, editors.front()->getWidth() / 15.36,
+                 (peer != nullptr ? peer->getPlatformScaleFactor() : 1.0) * 100.0, 100.0 * mainCpu / wall,
+                 100.0 * (allCpu - (play ? audioCpu : 0.0)) / wall, 100.0 * audioCpu / wall);
+    for (size_t i = 0; i < editors.size(); ++i)
+    {
+        editors[i]->setVisible (false);
+        editors[i]->removeFromDesktop();
+        procs[i]->editorBeingDeleted (editors[i]);
+        delete editors[i];
+    }
+    return 0;
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -365,8 +484,14 @@ int main (int argc, char** argv)
     if (args.size() >= 1 && args[0] == "--check-layout")
         return runCheck (args.size() >= 2 ? args[1] : juce::String ("spatial_layout.txt"));
     if (args.size() >= 4 && args[0] == "--snapshot")
+    {
+        int effect = -1; // fx<n>: the FX page's editor for effect n
+        for (const auto& a : args)
+            if (a.startsWith ("fx") && a.substring (2).containsOnly ("0123456789") && a.length() > 2)
+                effect = a.substring (2).getIntValue();
         return runSnapshot (args[1], args[2].getIntValue(), static_cast<float> (args[3].getDoubleValue()), args.size() >= 5 ? args[4].getIntValue() : 0,
-                            args.contains ("demo"));
+                            args.contains ("demo"), effect);
+    }
     if (args.size() >= 4 && args[0] == "--profile")
         return runProfile (args[1], static_cast<float> (args[2].getDoubleValue()), args[3].getIntValue(), args.contains ("native"));
     if (args.size() >= 3 && args[0] == "--upload")
@@ -375,6 +500,9 @@ int main (int argc, char** argv)
         return runBenchPage (args[1], static_cast<float> (args[2].getDoubleValue()), args[3].getIntValue(), args.contains ("native"));
     if (args.size() >= 3 && args[0] == "--bench")
         return runBench (args[1], static_cast<float> (args[2].getDoubleValue()));
+    if (args.size() >= 5 && args[0] == "--ui-load")
+        return runUiLoad (args[1].getDoubleValue(), static_cast<float> (args[2].getDoubleValue()), args[3].getIntValue(),
+                          juce::jmax (1, args[4].getIntValue()), ! args.contains ("idle"));
     std::cout << "usage: augur_spatial_check --check-layout report.txt | --snapshot out.png theme scale [tab] [demo] | --bench report.txt scale" << std::endl;
     return 2;
 }

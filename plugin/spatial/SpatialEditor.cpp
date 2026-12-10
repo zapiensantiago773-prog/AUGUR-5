@@ -63,6 +63,13 @@ Canvas::Canvas (Augur5Processor& p)
     : proc (p), state (p.getParameters()), lfoWave (state, P::lfo_wave), lfoSync (state, P::lfo_sync), lfo2Wave (state, P::lfo2_wave),
       lfo2Sync (state, P::lfo2_sync), voiceCount (state, P::voice_count)
 {
+    fxLive.getOrder = [this] { return proc.getFxOrder(); };
+    fxLive.setOrder = [this] (const std::array<int, 8>& o) { proc.setFxOrder (o); };
+    fxLive.compGainReduction = [this] { return proc.getEngine().getCompGainReduction(); };
+    fxLive.phaserHz = [this] { return proc.getEngine().getPhaserHz(); };
+    fxLive.flangerMs = [this] { return proc.getEngine().getFlangerMs(); };
+    fxLive.echoHeadMs = [this] { return proc.getEngine().getEchoHeadMs(); };
+    fxLive.tempo = [this] { return proc.getEngine().getTempo(); };
     setSize (width, height);
     setOpaque (true);
     for (auto& page : pages)
@@ -77,6 +84,8 @@ Canvas::Canvas (Augur5Processor& p)
     buildMod();
     buildArp();
     buildVoice();
+    buildFx();
+    buildAugury();
     buildStrip();
     buildFooter();
     showTab (0);
@@ -141,7 +150,7 @@ Choice* Canvas::choice (juce::Component& page, const juce::String& id, int x, in
 
 void Canvas::buildHeader()
 {
-    add (*this, std::make_unique<PresetScreen> (proc.getPresets(), [this] { showPresetMenu (this); }), { 500, 28, 280, 44 });
+    add (*this, std::make_unique<PresetScreen> (proc.getPresets(), [this] { openPresets(); }), { 500, 28, 280, 44 });
     tabs = add (*this, std::make_unique<TabBar> (juce::StringArray { "MAIN", "MOD", "ARP", "VOICE", "FX", "AUGURY" }), { 786, 32, 352, 36 });
     tabs->onChange = [this] (int i) { showTab (i); };
     auto* undo = add (*this,
@@ -164,10 +173,7 @@ void Canvas::buildHeader()
                                                                   "M9 1 V4 M9 14 V17 M1 9 H4 M14 9 H17 M3.3 3.3 L5.4 5.4 M12.6 12.6 L14.7 14.7 M3.3 14.7 L5.4 12.6 M12.6 5.4 L14.7 3.3") },
                               "Settings: size, theme, motion, save"),
                           { 1202, 36, 30, 28 });
-    settings->onClick = [this] {
-        if (onSettings)
-            onSettings();
-    };
+    settings->onClick = [this] { openSettings(); };
 }
 
 void Canvas::buildMain()
@@ -408,6 +414,162 @@ void Canvas::buildVoice()
     }
 }
 
+void Canvas::buildFx()
+{
+    auto& page = *pages[4];
+
+    // ============================================================ the chain
+    fxRack = add (page, std::make_unique<FxRack> (state, fxLive), { 68, 160, 1400, 92 });
+    for (int id = 0; id < fx::count; ++id)
+        key (fxRack->slot (id), fx::onParam (id), "ON", 10, 54, 62, fx::accent (id), 26);
+
+    // ============================================================ one editor per effect (the selected one shows)
+    for (int id = 0; id < fx::count; ++id)
+    {
+        auto* box = add (page, std::make_unique<juce::Component>(), getLocalBounds());
+        box->setInterceptsMouseClicks (false, true);
+        fxEditors[static_cast<size_t> (id)] = box;
+        const auto& sp = fx::spec (id);
+        const auto c = fx::accent (id);
+        key (*box, fx::onParam (id), "ON", 1380, 290, 88, c, 26)->setTooltip (juce::String (fx::title (id)) + " on or off");
+        int y = 380;
+        for (const auto& row : sp.choices)
+        {
+            const auto labels = row.labels();
+            group (*box, row.id, labels, 176, y, labels.size() > 8 ? 44 : 92, 4, c);
+            y += 40;
+        }
+        // Knobs: up to six in a row, a second row when there are more.
+        const int count = static_cast<int> (sp.knobs.size());
+        const int perRow = count > 6 ? (count + 1) / 2 : juce::jmax (1, count);
+        const int cell = juce::jmin (124, 880 / perRow);
+        const int knobTop = y + 8;
+        for (int i = 0; i < count; ++i)
+        {
+            const auto& k = sp.knobs[static_cast<size_t> (i)];
+            const bool bipolar = std::any_of (sp.bipolar.begin(), sp.bipolar.end(), [&k] (const char* b) { return juce::String (b) == k.id; });
+            knob (*box, k.id, k.label, 48, 68 + cell * (i % perRow) + cell / 2, knobTop + 40 + 104 * (i / perRow), c, bipolar, 110.0f);
+        }
+        const int rows = (count + perRow - 1) / perRow;
+        const int ky = knobTop + rows * 104 + 8;
+        int x = 68;
+        for (const auto& k : sp.keys)
+        {
+            key (*box, k.id, k.label, x, ky, 132, c);
+            x += 144;
+        }
+        for (const auto& k : sp.screens)
+        {
+            choice (*box, k.id, x, ky, 168, c)->prefix = k.label;
+            x += 180;
+        }
+    }
+    fxScreen = add (page, std::make_unique<FxScreen> (state, fxLive), { 968, 324, 500, 408 });
+    fxRack->onSelect = [this] (int id) { selectFx (id); };
+    selectFx (fxRack->getSelected());
+}
+
+void Canvas::selectFx (int id)
+{
+    for (int i = 0; i < fx::count; ++i)
+        fxEditors[static_cast<size_t> (i)]->setVisible (i == id);
+    if (fxScreen != nullptr)
+        fxScreen->setEffect (id);
+    background = {}; // the section's title and notes are the selected effect's
+    repaint();
+}
+
+void Canvas::showEffect (int id)
+{
+    if (fxRack != nullptr)
+        fxRack->select (id);
+}
+
+void Canvas::buildAugury()
+{
+    auto& page = *pages[5];
+    auto& augury = proc.getAugury();
+    const auto& t = theme();
+    add (page, std::make_unique<MorphField> (augury), { 68, 160, 728, 572 });
+
+    // ============================================================ corners
+    const juce::Colour colours[AuguryModel::numCorners] { t.orange, t.cobalt, t.teal, t.violet };
+    const auto action = [this, &page] (const juce::String& text, int x, int y, int w, juce::Colour c, const juce::String& tip, std::function<void()> fn) {
+        auto* k = key (page, {}, text, x, y, w, c);
+        k->toggles = false; // an action, not a state
+        k->ledPlace = Key::LedPlace::none;
+        k->setTooltip (tip);
+        k->onClick = std::move (fn);
+        return k;
+    };
+    for (int c = 0; c < AuguryModel::numCorners; ++c)
+    {
+        const int y = 160 + 60 * c;
+        auto* name = add (page, std::make_unique<CornerName> (augury, c), { 852, y + 4, 300, 40 });
+        action ("CAPTURE", 1168, y + 10, 96, colours[c], "Keep the sound on the panel in this corner",
+                [this, c] { proc.getAugury().capture (c, proc.getPresets().getCurrentName()); });
+        auto* recall = action ("RECALL", 1272, y + 10, 88, colours[c], "Play this corner's sound exactly", [this, c] { proc.getAugury().recall (c); });
+        auto* clear = action ("CLEAR", 1368, y + 10, 88, t.grey, "Empty this corner", [this, c] { proc.getAugury().clear (c); });
+        name->needsSound = { recall, clear };
+    }
+
+    // ============================================================ omen
+    omenAmount = add (page, std::make_unique<OmenAmount>(), { 840, 546, 440, 28 });
+    for (int gi = 0; gi < AuguryModel::numGroups; ++gi)
+    {
+        auto* k = key (page, {}, AuguryModel::groupName (gi), 840 + (gi % 3) * 212, 604 + (gi / 3) * 36, 200, t.cobalt);
+        k->setTooltip ("A locked group keeps its settings when the omen is cast");
+        omenLocks[static_cast<size_t> (gi)] = k;
+    }
+    action ("CAST THE OMEN", 840, 690, 300, t.orange, "A new variation of the sound on the panel (UNDO goes back)", [this] {
+        juce::uint32 locked = 0;
+        for (int gi = 0; gi < AuguryModel::numGroups; ++gi)
+            if (omenLocks[static_cast<size_t> (gi)]->isOn())
+                locked |= 1u << gi;
+        proc.getAugury().castOmen (omenAmount->getValue(), locked);
+    })->setSize (302, 38);
+    add (page, std::make_unique<OmenNumber> (augury), { 1160, 690, 308, 36 });
+}
+
+void Canvas::buildPanels (PresetPanel::Actions presetActions, SettingsPanel::Actions settingsActions)
+{
+    presetPanel = std::make_unique<PresetPanel> (proc.getPresets(), std::move (presetActions));
+    settingsPanel = std::make_unique<SettingsPanel> (state, std::move (settingsActions));
+    for (auto* p : { static_cast<Panel*> (presetPanel.get()), static_cast<Panel*> (settingsPanel.get()) })
+    {
+        addChildComponent (*p);
+        p->setBounds (getLocalBounds());
+    }
+}
+
+void Canvas::openPresets (const juce::String& category)
+{
+    if (presetPanel != nullptr)
+        presetPanel->openOn (*this, category);
+}
+
+void Canvas::openSettings()
+{
+    if (settingsPanel != nullptr)
+        settingsPanel->open (*this);
+}
+
+void Canvas::closePanels()
+{
+    for (auto* p : { static_cast<Panel*> (presetPanel.get()), static_cast<Panel*> (settingsPanel.get()) })
+        if (p != nullptr && p->isVisible())
+            p->close();
+}
+
+Panel* Canvas::openPanel() const
+{
+    if (presetPanel != nullptr && presetPanel->isVisible())
+        return presetPanel.get();
+    if (settingsPanel != nullptr && settingsPanel->isVisible())
+        return settingsPanel.get();
+    return nullptr;
+}
+
 void Canvas::buildStrip()
 {
     const auto& t = theme();
@@ -439,7 +601,7 @@ void Canvas::buildStrip()
         k->ledPlace = Key::LedPlace::none;
         k->setTooltip (juce::String ("Browse the ") + names[i] + " sounds");
         const juce::String category (names[i]);
-        k->onClick = [this, k, category] { showPresetMenu (k, category); };
+        k->onClick = [this, category] { openPresets (category); };
     }
 }
 
@@ -490,10 +652,18 @@ void Canvas::themeChanged()
             repaintAll (*child);
     };
     repaintAll (*this);
+    if (auto* p = openPanel())
+        p->refreshBackdrop(); // the instrument behind the panel, in the new theme
 }
 
 void Canvas::tick (float dt)
 {
+    // While a panel is open the instrument is out of sight: only the panel moves.
+    if (auto* p = openPanel())
+    {
+        p->animate (dt);
+        return;
+    }
     // What the instrument does, once per frame.
     live.voiceCount = juce::jlimit (1, LiveState::maxVoices, juce::roundToInt (voiceCount.value()));
     for (int v = 0; v < LiveState::maxVoices; ++v)
@@ -520,74 +690,6 @@ void Canvas::tick (float dt)
 
     for (auto* a : animated)
         a->animate (dt);
-}
-
-void Canvas::showPresetMenu (juce::Component* target, const juce::String& category)
-{
-    auto& presets = proc.getPresets();
-    const auto current = presets.getCurrentName();
-    juce::PopupMenu menu;
-    constexpr int userBase = 100000, saveId = 200000;
-    if (category.isNotEmpty())
-    {
-        menu.addSectionHeader (category.toUpperCase());
-        for (int i = 0; i < presets.getNumFactoryPresets(); ++i)
-            if (presets.getFactoryCategory (i).equalsIgnoreCase (category))
-                menu.addItem (i + 1, presets.getFactoryName (i), true, presets.getFactoryName (i) == current);
-    }
-    else
-    {
-        juce::StringArray order;
-        for (int i = 0; i < presets.getNumFactoryPresets(); ++i)
-            order.addIfNotAlreadyThere (presets.getFactoryCategory (i));
-        for (const auto& c : order)
-        {
-            juce::PopupMenu sub;
-            bool holdsCurrent = false;
-            for (int i = 0; i < presets.getNumFactoryPresets(); ++i)
-                if (presets.getFactoryCategory (i) == c)
-                {
-                    const bool isCurrent = presets.getFactoryName (i) == current;
-                    holdsCurrent = holdsCurrent || isCurrent;
-                    sub.addItem (i + 1, presets.getFactoryName (i), true, isCurrent);
-                }
-            menu.addSubMenu (c, sub, true, nullptr, holdsCurrent);
-        }
-        const auto user = presets.getUserPresets();
-        if (! user.isEmpty())
-        {
-            juce::PopupMenu sub;
-            for (int i = 0; i < user.size(); ++i)
-            {
-                const auto name = user[i].getFileNameWithoutExtension();
-                sub.addItem (userBase + i, name, true, name == current);
-            }
-            menu.addSeparator();
-            menu.addSubMenu ("USER", sub);
-        }
-        menu.addSeparator();
-        menu.addItem (saveId, "Save as a user preset...");
-    }
-    juce::Component::SafePointer<Canvas> safe (this);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [safe] (int result) {
-        if (safe == nullptr || result <= 0)
-            return;
-        auto& pm = safe->proc.getPresets();
-        if (result == saveId)
-        {
-            if (safe->onSave)
-                safe->onSave();
-            return;
-        }
-        if (result >= userBase)
-        {
-            const auto user = pm.getUserPresets();
-            if (result - userBase < user.size())
-                pm.loadUser (user[result - userBase]);
-            return;
-        }
-        pm.loadFactory (result - 1);
-    });
 }
 
 void Canvas::paint (juce::Graphics& g)
@@ -749,17 +851,56 @@ void Canvas::paintBackground (juce::Graphics& g)
         for (int v = 0; v < P::kNumTrims; ++v)
             drawWell (g, { 68.0f + 176.0f * static_cast<float> (v), 472.0f, 166.0f, 262.0f }, 11.0f);
     }
+    else if (tab == 4)
+    {
+        drawSlab (g, { 52, 116, 1432, 148 }, "EFFECTS CHAIN", t.orange, 330.0f);
+        {
+            LayoutScope s (nullptr, "hint");
+            drawText (g, juce::String::fromUTF8 ("voice bus \xe2\x86\x92 FUZZ \xe2\x86\x92 the rack, in this order  \xc2\xb7  click a unit to edit it, "
+                                                 "drag it to move it"),
+                      { 340.0f, 132.0f, 1128.0f, 14.0f }, Fonts::jost (9.0f, false, 0.05f), t.caption, juce::Justification::centredRight);
+        }
+        // Arrows between the places of the chain.
+        g.setColour (t.caption);
+        for (int p = 0; p < 8; ++p)
+        {
+            const float x = 68.0f + static_cast<float> ((p + 1) * (FxRack::slotW + FxRack::gap)) - FxRack::gap * 0.5f;
+            juce::Path arrow;
+            arrow.startNewSubPath (x - 2.5f, 202.0f);
+            arrow.lineTo (x + 2.0f, 206.0f);
+            arrow.lineTo (x - 2.5f, 210.0f);
+            g.strokePath (arrow, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        // The selected effect: its name, what it is, the names of its rows of keys.
+        const int sel = fxRack != nullptr ? fxRack->getSelected() : fx::fuzz;
+        const auto& sp = fx::spec (sel);
+        drawSlab (g, { 52, 276, 1432, 472 }, fx::title (sel), fx::accent (sel), 1360.0f);
+        drawNote (g, sp.about, { 68.0f, 320.0f, 880.0f, 52.0f });
+        for (size_t i = 0; i < sp.choices.size(); ++i)
+            drawCaption (g, sp.choices[i].label, { 68.0f, 380.0f + 40.0f * static_cast<float> (i), 100.0f, 28.0f });
+    }
     else
     {
-        // Pages still to be built in the SPATIAL look (S3): said plainly, on the page itself.
-        const char* titles[numTabs] { "MAIN", "MODULATION", "ARPEGGIATOR", "VOICE", "EFFECTS", "AUGURY" };
-        const auto accent = tab == 1 ? t.teal : (tab == 3 ? t.cobalt : (tab == 5 ? t.violet : t.orange));
-        drawSlab (g, { 52, 116, 1432, 632 }, titles[tab], accent);
-        LayoutScope s (nullptr, "page note");
-        drawText (g, "This page comes to the SPATIAL preview in the next step.", { 152.0f, 380.0f, 1232.0f, 30.0f }, Fonts::light (20.0f, 0.02f), t.ink,
-                  juce::Justification::centred);
-        drawText (g, "Its settings keep working: AUGUR-5 edits them, and this preview plays them.", { 152.0f, 420.0f, 1232.0f, 20.0f },
-                  Fonts::jost (11.0f, false, 0.04f), t.caption, juce::Justification::centred);
+        drawSlab (g, { 52, 116, 760, 632 }, "MORPH", t.orange, 300.0f);
+        {
+            LayoutScope s (nullptr, "hint");
+            drawText (g, "drag the bird: the corner sounds blend by their distance", { 310.0f, 132.0f, 486.0f, 14.0f }, Fonts::jost (9.0f, false, 0.05f),
+                      t.caption, juce::Justification::centredRight);
+        }
+        drawSlab (g, { 824, 116, 660, 300 }, "CORNERS", t.cobalt, 1010.0f);
+        {
+            LayoutScope s (nullptr, "hint");
+            drawText (g, "the sound on the panel, kept in a corner", { 1020.0f, 132.0f, 448.0f, 14.0f }, Fonts::jost (9.0f, false, 0.05f), t.caption,
+                      juce::Justification::centredRight);
+        }
+        for (int c = 0; c < AuguryModel::numCorners; ++c)
+            drawWell (g, { 840.0f, 160.0f + 60.0f * static_cast<float> (c), 628.0f, 48.0f }, 10.0f);
+        drawSlab (g, { 824, 428, 660, 320 }, "OMEN", t.orange, 940.0f);
+        drawNote (g, "A reproducible variation of the sound on the panel: every unlocked group drifts by a seeded random walk whose size is "
+                     "AMOUNT. Locked groups stay exactly as they are. Each omen is numbered; UNDO returns to the sound before it.",
+                  { 840.0f, 472.0f, 628.0f, 44.0f });
+        drawCaption (g, "AMOUNT", { 840.0f, 530.0f, 200.0f, 12.0f });
+        drawCaption (g, "LOCKED GROUPS", { 840.0f, 586.0f, 200.0f, 12.0f });
     }
 
     // Performance strip.
@@ -808,8 +949,6 @@ SpatialEditor::SpatialEditor (Augur5Processor& p) : AudioProcessorEditor (p), pr
     openEditors().push_back (this);
     addAndMakeVisible (canvas);
     canvas.addMouseListener (this, true);
-    canvas.onSettings = [this] { showSettingsMenu(); };
-    canvas.onSave = [this] { showSaveDialog(); };
     canvas.onTheme = [] (ThemeId id) { applyTheme (id); };
     canvas.onReducedMotion = [] (bool on) {
         reducedMotion = on;
@@ -817,6 +956,34 @@ SpatialEditor::SpatialEditor (Augur5Processor& p) : AudioProcessorEditor (p), pr
         for (auto* e : openEditors())
             e->canvas.themeChanged();
     };
+
+    const auto openFolder = [] {
+        auto folder = augur5::PresetManager::getUserFolder();
+        folder.createDirectory();
+        folder.startAsProcess();
+    };
+    PresetPanel::Actions presetActions;
+    presetActions.save = [this] { showSaveDialog(); };
+    presetActions.install = [this] { showInstallPackDialog(); };
+    presetActions.addFolder = [this] { showAddFolderDialog(); };
+    presetActions.openFolder = openFolder;
+    SettingsPanel::Actions settingsActions;
+    settingsActions.currentScale = [this] { return static_cast<float> (getWidth()) / Canvas::width; };
+    settingsActions.setScale = [this] (float s) {
+        processor.setUiScaleChosen (true);
+        setScale (s);
+    };
+    settingsActions.fitScale = [this] {
+        processor.setUiScaleChosen (false);
+        setScale (fitScale());
+    };
+    settingsActions.setTheme = [] (ThemeId id) { applyTheme (id); };
+    settingsActions.setReducedMotion = [this] (bool on) { canvas.onReducedMotion (on); };
+    settingsActions.save = presetActions.save;
+    settingsActions.install = presetActions.install;
+    settingsActions.addFolder = presetActions.addFolder;
+    settingsActions.openFolder = openFolder;
+    canvas.buildPanels (std::move (presetActions), std::move (settingsActions));
 
     setResizable (true, true);
     setResizeLimits (Canvas::width * 2 / 5, Canvas::height * 2 / 5, Canvas::width * 2, Canvas::height * 2);
@@ -892,46 +1059,6 @@ void SpatialEditor::timerCallback()
     canvas.tick (dt);
 }
 
-void SpatialEditor::showSettingsMenu()
-{
-    juce::PopupMenu size;
-    const float current = static_cast<float> (getWidth()) / Canvas::width;
-    for (int pct : { 60, 75, 90, 100, 125, 150, 175, 200 })
-        size.addItem (pct, juce::String (pct) + " %", true, std::abs (current * 100.0f - static_cast<float> (pct)) < 0.6f);
-    size.addSeparator();
-    size.addItem (1, "Fit to the screen");
-    juce::PopupMenu themes;
-    for (int i = 0; i < numThemes; ++i)
-        themes.addItem (1000 + i, themeName (static_cast<ThemeId> (i)), true, static_cast<int> (themeId()) == i);
-    juce::PopupMenu menu;
-    menu.addSubMenu ("Size", size);
-    menu.addSubMenu ("Theme", themes);
-    menu.addItem (2000, "Reduce motion", true, reducedMotion);
-    menu.addSeparator();
-    menu.addItem (3000, "Save as a user preset...");
-    juce::Component::SafePointer<SpatialEditor> safe (this);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [safe] (int r) {
-        if (safe == nullptr || r <= 0)
-            return;
-        if (r == 1)
-        {
-            safe->processor.setUiScaleChosen (false);
-            safe->setScale (safe->fitScale());
-        }
-        else if (r >= 60 && r <= 200)
-        {
-            safe->processor.setUiScaleChosen (true);
-            safe->setScale (static_cast<float> (r) / 100.0f);
-        }
-        else if (r >= 1000 && r < 1000 + numThemes)
-            applyTheme (static_cast<ThemeId> (r - 1000));
-        else if (r == 2000)
-            safe->canvas.onReducedMotion (! reducedMotion);
-        else if (r == 3000)
-            safe->showSaveDialog();
-    });
-}
-
 void SpatialEditor::showSaveDialog()
 {
     saveDialog = std::make_unique<juce::AlertWindow> ("Save preset", "Preset name:", juce::MessageBoxIconType::NoIcon, this);
@@ -946,6 +1073,40 @@ void SpatialEditor::showSaveDialog()
             safe->processor.getPresets().saveUser (safe->saveDialog->getTextEditorContents ("name"));
         safe->saveDialog.reset();
     }), false);
+}
+
+void SpatialEditor::showInstallPackDialog()
+{
+    packChooser = std::make_unique<juce::FileChooser> ("Install an AUGUR-5 expansion pack",
+                                                        juce::File::getSpecialLocation (juce::File::userDesktopDirectory), "*.zip");
+    juce::Component::SafePointer<SpatialEditor> safe (this);
+    packChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe] (const juce::FileChooser& fc) {
+        const auto file = fc.getResult();
+        if (safe == nullptr || ! file.existsAsFile())
+            return;
+        const int count = augur5::PresetManager::installPack (file);
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Expansion pack",
+                                                count > 0 ? juce::String (count) + " presets installed. Open PRESETS to find them under the pack's name."
+                                                          : juce::String ("This file is not an AUGUR-5 expansion pack."),
+                                                "OK", safe.getComponent());
+    });
+}
+
+void SpatialEditor::showAddFolderDialog()
+{
+    packChooser = std::make_unique<juce::FileChooser> ("Add a folder of AUGUR-5 presets", juce::File::getSpecialLocation (juce::File::userDesktopDirectory));
+    juce::Component::SafePointer<SpatialEditor> safe (this);
+    packChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [safe] (const juce::FileChooser& fc) {
+        const auto folder = fc.getResult();
+        if (safe == nullptr || ! folder.isDirectory())
+            return;
+        const int count = augur5::PresetManager::importFolder (folder);
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Presets folder",
+                                                count > 0 ? juce::String (count) + " presets added from \"" + folder.getFileName()
+                                                                + "\". Open PRESETS to find them under that name."
+                                                          : juce::String ("No AUGUR-5 presets (.augur5) were found in that folder."),
+                                                "OK", safe.getComponent());
+    });
 }
 
 } // namespace augur5::spatial

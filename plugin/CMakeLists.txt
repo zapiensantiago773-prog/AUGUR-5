@@ -180,6 +180,10 @@ set(AUGUR_SPATIAL_SOURCES
     spatial/Screens.h
     spatial/Screens.cpp
     spatial/PageScreens.cpp
+    spatial/Pages.h
+    spatial/FxScreens.cpp
+    spatial/AuguryScreens.cpp
+    spatial/Panels.cpp
     spatial/SpatialEditor.h
     spatial/SpatialEditor.cpp
 )
@@ -211,6 +215,8 @@ juce_add_console_app(augur_spatial_check PRODUCT_NAME "augur_spatial_check")
 target_include_directories(augur_spatial_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_sources(augur_spatial_check PRIVATE
     ${CMAKE_SOURCE_DIR}/tools/spatial_check/main.cpp
+    ${CMAKE_SOURCE_DIR}/tools/preset_audit/ThreadCpu.h
+    ${CMAKE_SOURCE_DIR}/tools/preset_audit/ThreadCpu.cpp
     ${AUGUR_PROCESSOR_SOURCES}
     ${AUGUR_SPATIAL_SOURCES}
 )
