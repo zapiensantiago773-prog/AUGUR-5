@@ -1016,3 +1016,48 @@ Pedido del usuario: "que no se trabe en Ableton". La interfaz de Ableton corre e
 - **Mismo aspecto:** capturas de todas las pestañas (`--snapshot`) contra las de antes: 0 píxeles distintos fuera del horizonte. En el horizonte, máximo 16/255 en 85 píxeles (cintas en vez de trazos). La captura vieja del navegador de presets tenía dos fallos de dibujo detrás del panel (una perilla sin aguja, un borde naranja en AMPLIFIER); la nueva no.
 - **Audio, sin cambios:** `--cpu-presets [segundos]` toca cada preset de fábrica con un acorde de 5 notas y da el CPU y el bloque más lento. Motor: ECO 5.3 %, GREAT 10.7 %. Presets con efectos del rack: mediana 12–14 % de un núcleo, el más pesado 27–31 %. Algún bloque aislado pasa del 100 % de su duración, pero en tres pasadas nunca el mismo preset (Afterglow, Nightfall, Unison Monster y Warehouse en la primera; ninguno en la segunda; Fuzz Rave Stab en la tercera): son interrupciones del sistema sobre un hilo de prueba de prioridad normal, no un camino del código.
 - **Comprobaciones:** 103 tests, `--check-skins`, `--check-augury`, `--check-augury-gui`, `--check-preset-clicks`, `--check-migration` y pluginval estricto.
+
+## D-064 · AUGUR-5 SPATIAL: vista previa de la interfaz nueva (2026-12-10)
+Pedido del usuario: una interfaz nueva, con todas las pestañas revisadas, alineadas y sin nada encimado, en tres temas (WHITE, DARK y NEON). Se entrega como un plugin aparte para probarla sin tocar el AUGUR-5 clásico.
+- **Plugin aparte:** "AUGUR-5 SPATIAL", códigos `Tnlb` / `Au5s`, bundle `com.tonallab.augur5spatial`. Usa el mismo procesador, los mismos parámetros y los mismos presets que AUGUR-5. El clásico (`Au53`) conserva su editor. Lo único compartido que cambió fue en S1: el motor informa la nota de cada voz para los visores, con su test. El sonido no cambia.
+- **Etapas:** S1 cabecera, tira inferior, horizonte con el FFT real de la salida y la página MAIN (1cbb1df). S2 MOD, ARP y VOICE (e8cd189). S3 FX, AUGURY y los paneles PRESETS y SETTINGS (d0399c5). S4 carga, validación y documentación.
+- **Temas:** el tema y "reduce motion" se guardan en `TONAL LAB/AUGUR-5/spatial.xml`, en la carpeta de datos de la aplicación del usuario. Son preferencias del equipo, no del preset: todas las instancias abren con el último tema elegido.
+- **Disposición:** `augur_spatial_check --check-layout` revisa texto sobre texto, texto sobre controles, texto recortado o apretado y márgenes contra el borde de cada sección. Cubre cada pestaña, los 9 editores de FX y los dos paneles, en los 3 temas: 48 combinaciones, 0 problemas.
+- **Costo por cuadro** (ventana real, 125 % de pantalla × 120 % de ventana = 1.5x físico, Direct2D, bloque estable de 150 cuadros). Presupuesto: menos de 2 ms.
+
+| Pestaña | Media | Peor |
+|---|---|---|
+| MAIN | 1.54 ms | 2.65 ms |
+| MOD | 1.00 ms | 3.05 ms |
+| ARP | 1.48 ms | 2.57 ms |
+| VOICE | 1.42 ms | 2.11 ms |
+| FX | 1.37 ms | 2.38 ms |
+| AUGURY | 1.10 ms | 3.22 ms |
+
+  - El primer bloque al abrir la ventana tarda de 190 a 480 ms en su peor cuadro: es el primer dibujo del fondo en caché, una sola vez.
+- **Carga en el hilo de mensajes** (el de la interfaz del host, Ableton Live incluido). Medición nueva: `augur_spatial_check --ui-load <segundos> <escala, 0 = como abre> <pestaña> <instancias> [idle]` abre N instancias con su editor en ventanas reales. Un hilo de audio en tiempo real toca un acorde de 5 notas en cada instancia, una tras otra, como el hilo de audio de un host. Ventana al tamaño con el que abre (75 % × 125 %), pestaña MAIN, % de un núcleo:
+
+| Caso | Hilo de mensajes | Proceso sin el audio |
+|---|---|---|
+| Clásico, 1 instancia, en reposo | 6.1 % | 10.0 % |
+| SPATIAL, 1 instancia, en reposo | 3.9 % | 8.2 % |
+| SPATIAL, 4 instancias, en reposo | 15.2 % | 38.7 % |
+| SPATIAL, 8 instancias, en reposo | 24.4 % | 70.5 % |
+| Clásico, 1 instancia, tocando | 15.8 % | 35.5 % |
+| SPATIAL, 1 instancia, tocando | 14.0–16.8 % | 26.4–28.5 % |
+| SPATIAL, 4 instancias, tocando | 42.5 % | 93.8 % |
+| SPATIAL, 8 instancias, tocando | 67.5 % | 164 % |
+
+  - El costo crece con cada editor **abierto**. Un editor cerrado no dibuja nada. Con 8 instancias tocando, el único hilo de audio de la prueba llega al 99 %: es el motor (unos 19–27 % por instancia con el preset de arranque), no la interfaz.
+- **Cambio en S4:** tras 2 s de silencio, el horizonte dibuja 15 cuadros por segundo en vez de 30, la misma regla que D-063 aplicó al clásico. La tierra avanza a la misma velocidad, en pasos más grandes. El primer sonido devuelve los 30 cuadros en el cuadro siguiente. En reposo, con 1 instancia, el hilo de mensajes pasa de 9.0 % a 3.9 %, y el proceso de 18.9 % a 8.2 %.
+- **Capturas:** `docs/spatial/`. Son 6 capturas al 100 %:
+  - MAIN en WHITE y en NEON;
+  - MOD en DARK con el arpegiador y la matriz activos;
+  - FX en NEON con TAPE ECHO;
+  - AUGURY en WHITE;
+  - PRESETS en DARK.
+- **Comprobaciones:**
+  - 105 tests en verde.
+  - pluginval estricto (nivel 10) en verde con AUGUR-5 SPATIAL.
+  - `--check-layout`: 0 problemas.
+- **Pendiente:** la prueba del usuario en Ableton Live. La fusión con `main` espera su aprobación.

@@ -306,6 +306,8 @@ private:
     int head = 0;
     float clockNow = 0.0f, levelNow = 0.0f, acc = 0.0f; // the message thread's; a job carries copies to the worker
     float paintScale = 1.0f; // the physical pixel scale the last paint ran at (message thread)
+    float quietFor = 0.0f;   // seconds of silence so far: past 2 s the horizon draws every second frame (D-063's rule)
+    bool skipFrame = false;
 
     // Rendering: the worker draws into `back` and swaps it with `front`; paint draws `front` under the same lock, so
     // the worker never writes the picture being drawn.

@@ -808,6 +808,12 @@ void HorizonScreen::animate (float dt)
     }
     if (! isShowing())
         return; // tools draw it themselves, on their own thread
+    // After 2 s of silence: 15 frames a second instead of 30 (the land still rolls at the same speed, in larger
+    // steps). The first sound brings 30 back on the next frame.
+    quietFor = *std::max_element (spectrum.begin(), spectrum.end()) > 0.02f ? 0.0f : quietFor + dt;
+    skipFrame = quietFor > 2.0f && ! skipFrame;
+    if (skipFrame)
+        return;
     if (! isThreadRunning())
         startThread (juce::Thread::Priority::low);
     {
