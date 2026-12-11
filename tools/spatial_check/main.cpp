@@ -2,13 +2,17 @@
 //   augur_spatial_check --check-layout report.txt                every tab in every theme: text over text or over a
 //                                                                 control, squeezed or clipped text, too little room,
 //                                                                 too near a section's edge. Exit code = issues.
-//   augur_spatial_check --snapshot out.png <theme 0-2> <scale> [tab] [demo]   a picture after 1 s of the chord (tab 6:
+//   augur_spatial_check --snapshot out.png <theme 0-2> <scale> [tab] [demo] [ids]   a picture after 1 s of the chord (tab 6:
 //                                                                 PRESETS, 7: SETTINGS; fx<n>: FX page on effect n); demo:
 //                                                                 the arpeggiator on and routes in the matrix
 //   augur_spatial_check --bench report.txt <scale>               milliseconds per frame: the whole canvas, the horizon
 //                                                                 (its own thread in the plugin) and the rest
 //   augur_spatial_check --bench-page report.txt <scale> <tab> [native]   each control of a page on its own, demo running:
 //                                                                 what a frame costs where only the moving ones repaint
+//   augur_spatial_check --check-controls report.txt              every control used with the mouse: its parameter moves,
+//                                                                 one host gesture, defaults, follows the host; every
+//                                                                 parameter has a control. Exit code = failures.
+//   augur_spatial_check --horizon-probe [dir]                     the horizon's bands for single notes and a chord
 //   augur_spatial_check --ui-load <seconds> <scale> <tab> <instances> [idle]   that many instances with their editors
 //                                                                 open in real windows: message-thread and process CPU
 
@@ -22,6 +26,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <thread>
 #include <typeinfo>
 #include <vector>
@@ -393,6 +398,297 @@ int runUploadBench (int w, int h)
     return 0;
 }
 
+// Counts the gestures hosts receive (begin / end), per parameter index.
+struct GestureCount final : juce::AudioProcessorListener
+{
+    std::map<int, int> begins, ends;
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+    void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override {}
+    void audioProcessorParameterChangeGestureBegin (juce::AudioProcessor*, int i) override { ++begins[i]; }
+    void audioProcessorParameterChangeGestureEnd (juce::AudioProcessor*, int i) override { ++ends[i]; }
+};
+
+juce::MouseEvent mouseAt (juce::Component& c, juce::Point<float> p, juce::Point<float> down, bool dragged, int clicks = 1)
+{
+    const auto now = juce::Time::getCurrentTime();
+    return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), p, {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &c, &c, now, down, now,
+                             clicks, dragged);
+}
+
+// --check-controls: every control of every page (each tab, each effect's editor, SETTINGS) used with the mouse as a
+// user uses it: the parameter it carries moves, the host gets one complete gesture, double-click returns a knob, bar
+// or fader to its default, and knobs and groups follow a change from the host. Every parameter must have a control
+// (MORPH X / Y excepted: the AUGURY field moves them). Exit code = failures.
+int runCheckControls (const juce::String& outPath)
+{
+    Rig rig (ThemeId::white);
+    auto& proc = rig.processor;
+    auto& state = proc.getParameters();
+    auto& canvas = *rig.canvas;
+    GestureCount gestures;
+    proc.addListener (&gestures);
+    juce::StringArray lines;
+    int failures = 0, exercised = 0;
+    std::map<juce::String, int> seen; // parameter -> controls found
+    const auto fail = [&] (const juce::String& where, const juce::String& id, const juce::String& what) {
+        lines.add ("FAIL  " + where + "  " + id + ": " + what);
+        ++failures;
+    };
+    const auto visibleIn = [&canvas] (juce::Component* c) {
+        for (; c != nullptr && c != &canvas; c = c->getParentComponent())
+            if (! c->isVisible())
+                return false;
+        return c == &canvas;
+    };
+    const auto settle = [&canvas] { canvas.tick (1.0f / 30.0f); };
+
+    const auto exercise = [&] (const juce::String& where, juce::Component& c, juce::RangedAudioParameter& p) {
+        const auto id = p.getParameterID();
+        const int index = p.getParameterIndex();
+        const float v0 = p.getValue();
+        const int b0 = gestures.begins[index], e0 = gestures.ends[index];
+        const auto oneGesture = [&] (const juce::String& action) {
+            if (gestures.begins[index] != b0 + 1 || gestures.ends[index] != e0 + 1)
+                fail (where, id, action + ": the host got " + juce::String (gestures.begins[index] - b0) + " begin / "
+                                     + juce::String (gestures.ends[index] - e0) + " end (one each expected)");
+        };
+        ParamLink link (state, id);
+        const auto centre = c.getLocalBounds().toFloat().getCentre();
+        ++exercised;
+        if (auto* k = dynamic_cast<LedKnob*> (&c))
+        {
+            const float dy = v0 > 0.5f ? 60.0f : -60.0f; // toward the far end
+            const juce::Point<float> start (centre.x, 20.0f);
+            k->mouseDown (mouseAt (*k, start, start, false));
+            k->mouseDrag (mouseAt (*k, start.translated (0.0f, dy), start, true));
+            k->mouseUp (mouseAt (*k, start.translated (0.0f, dy), start, true));
+            if (std::abs (p.getValue() - v0) < 0.01f || (dy < 0.0f) != (p.getValue() > v0))
+                fail (where, id, "a drag did not move the knob's parameter the right way");
+            oneGesture ("drag");
+            k->mouseDoubleClick (mouseAt (*k, start, start, false, 2));
+            if (std::abs (p.getValue() - p.getDefaultValue()) > 1.0e-3f)
+                fail (where, id, "double-click did not return to the default");
+            p.setValueNotifyingHost (0.3f);
+            settle();
+            if (std::abs (k->getValue() - p.getValue()) > 1.0e-3f)
+                fail (where, id, "the knob does not follow the host");
+        }
+        else if (auto* bar = dynamic_cast<AmountBar*> (&c))
+        {
+            const float dx = v0 > 0.5f ? -40.0f : 40.0f;
+            bar->mouseDown (mouseAt (*bar, centre, centre, false));
+            bar->mouseDrag (mouseAt (*bar, centre.translated (dx, 0.0f), centre, true));
+            bar->mouseUp (mouseAt (*bar, centre.translated (dx, 0.0f), centre, true));
+            if (std::abs (p.getValue() - v0) < 0.01f || (dx > 0.0f) != (p.getValue() > v0))
+                fail (where, id, "a drag did not move the amount the right way");
+            oneGesture ("drag");
+            bar->mouseDoubleClick (mouseAt (*bar, centre, centre, false, 2));
+            if (std::abs (p.getValue() - p.getDefaultValue()) > 1.0e-3f)
+                fail (where, id, "double-click did not return to the default");
+        }
+        else if (auto* f = dynamic_cast<Fader3D*> (&c))
+        {
+            const juce::Point<float> a (centre.x, c.getHeight() * 0.3f), b (centre.x, c.getHeight() * 0.7f);
+            f->mouseDown (mouseAt (*f, a, a, false));
+            const float high = p.getValue();
+            f->mouseDrag (mouseAt (*f, b, a, true));
+            f->mouseUp (mouseAt (*f, b, a, true));
+            if (! (high > p.getValue() + 0.05f))
+                fail (where, id, "the fader does not follow the hand");
+            oneGesture ("drag");
+            f->mouseDoubleClick (mouseAt (*f, b, b, false, 2));
+            if (std::abs (p.getValue() - p.getDefaultValue()) > 1.0e-3f)
+                fail (where, id, "double-click did not return to the default");
+        }
+        else if (auto* g = dynamic_cast<KeyGroup*> (&c))
+        {
+            const int n = g->getItems().size();
+            const int target = (link.index() + 1) % juce::jmax (1, n);
+            g->mouseDown (mouseAt (*g, g->itemCentre (target), g->itemCentre (target), false));
+            if (link.index() != target)
+                fail (where, id, "choosing " + g->getItems()[target] + " did not set it");
+            oneGesture ("choice");
+            link.setIndex ((target + 1) % juce::jmax (1, n));
+            settle();
+            if (g->getSelected() != link.index())
+                fail (where, id, "the group does not follow the host");
+        }
+        else if (auto* ch = dynamic_cast<Choice*> (&c))
+        {
+            const int n = link.numSteps();
+            const int target = (link.index() + 1) % juce::jmax (1, n);
+            menuPickForTools = [target] (const juce::PopupMenu&) { return target + 1; };
+            ch->mouseDown (mouseAt (*ch, centre, centre, false));
+            menuPickForTools = nullptr;
+            if (link.index() != target)
+                fail (where, id, "picking item " + juce::String (target + 1) + " of its list did not set it");
+            oneGesture ("list");
+        }
+        else if (auto* vc = dynamic_cast<VoiceCounter*> (&c))
+        {
+            const int before = link.index();
+            const bool up = before + 1 < link.numSteps();
+            const juce::Point<float> at (up ? c.getWidth() - 6.0f : 6.0f, centre.y);
+            vc->mouseDown (mouseAt (*vc, at, at, false));
+            if (link.index() != before + (up ? 1 : -1))
+                fail (where, id, juce::String (up ? "+" : "-") + " did not step the count");
+            oneGesture ("step");
+        }
+        else if (auto* key = dynamic_cast<Key*> (&c))
+        {
+            if (! key->isEnabled())
+                fail (where, id, "the key is disabled");
+            const bool wasOn = key->isOn();
+            key->mouseDown (mouseAt (*key, centre, centre, false));
+            key->mouseUp (mouseAt (*key, centre, centre, false));
+            settle();
+            const bool unchanged = std::abs (p.getValue() - v0) < 1.0e-4f;
+            if (unchanged && ! (wasOn && key->isOn())) // a lit key of one-of-several (or the last wave left) stays lit
+                fail (where, id, "a click on " + key->getText() + " did not change it");
+            if (! unchanged && (gestures.begins[index] < b0 + 1 || gestures.ends[index] != gestures.begins[index] - b0 + e0))
+                fail (where, id, "the click is not a complete gesture for the host");
+            if (! unchanged && key->isOn() == wasOn)
+                fail (where, id, "the key's light did not follow its click");
+        }
+        else
+        {
+            --exercised;
+            lines.add ("note  " + where + "  " + id + ": a " + juce::String (typeid (c).name()) + " (not exercised)");
+        }
+        p.setValueNotifyingHost (v0); // as it was, so the next control starts from the same instrument
+        settle();
+    };
+
+    const auto visit = [&] (const juce::String& where, juce::Component& root) {
+        settle();
+        std::vector<juce::Component*> found;
+        std::function<void (juce::Component&)> walk = [&] (juce::Component& c) {
+            for (auto* child : c.getChildren())
+            {
+                if (child->getComponentID().isNotEmpty() && state.getParameter (child->getComponentID()) != nullptr && visibleIn (child))
+                    found.push_back (child);
+                walk (*child);
+            }
+        };
+        walk (root);
+        for (auto* c : found)
+        {
+            auto* p = state.getParameter (c->getComponentID());
+            ++seen[p->getParameterID()];
+            exercise (where, *c, *p);
+        }
+    };
+
+    const char* tabNames[] { "MAIN", "MOD", "ARP", "VOICE", "FX", "AUGURY" };
+    for (int tab = 0; tab < Canvas::numTabs; ++tab)
+    {
+        canvas.showTab (tab);
+        if (tab == 4)
+            for (int fx = 0; fx < 9; ++fx)
+            {
+                canvas.showEffect (fx);
+                visit (juce::String ("FX ") + juce::String (fx), canvas);
+            }
+        else
+            visit (tabNames[tab], canvas);
+    }
+    canvas.openSettings();
+    rig.run (0.1);
+    visit ("SETTINGS", *canvas.openPanel()); // the instrument behind the panel is out of sight
+    canvas.closePanels();
+    proc.removeListener (&gestures);
+
+    juce::StringArray missing;
+    for (auto* p : proc.AudioProcessor::getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
+            if (seen.count (rp->getParameterID()) == 0 && ! rp->getParameterID().startsWith ("morph_"))
+                missing.add (rp->getParameterID());
+    for (const auto& id : missing)
+        fail ("-", id, "no control on any page");
+    lines.insert (0, juce::String (exercised) + " controls exercised, " + juce::String (static_cast<int> (seen.size())) + " parameters covered of "
+                         + juce::String (proc.AudioProcessor::getParameters().size()) + ", " + juce::String (failures) + " failures");
+    juce::File (juce::File::getCurrentWorkingDirectory().getChildFile (outPath)).replaceWithText (lines.joinIntoString ("\n") + "\n");
+    std::cout << lines[0] << std::endl;
+    for (int i = 1; i < juce::jmin (lines.size(), 40); ++i)
+        std::cout << lines[i] << std::endl;
+    return failures;
+}
+
+// --horizon-probe [dir]: single notes and a chord through the real processor; the horizon's bands after 1 s of each, as
+// numbers, with the bands each note's fundamental falls in. The sea must rise where the notes are.
+int runHorizonProbe (const juce::String& outDir)
+{
+    Augur5Processor processor;
+    processor.setPlayConfigDetails (0, 2, 48000.0, 512);
+    processor.prepareToPlay (48000.0, 512);
+    Canvas canvas (processor);
+    HorizonScreen* horizon = nullptr;
+    std::function<void (juce::Component&)> find = [&] (juce::Component& c) {
+        for (auto* child : c.getChildren())
+        {
+            if (auto* h = dynamic_cast<HorizonScreen*> (child))
+                horizon = h;
+            find (*child);
+        }
+    };
+    find (canvas);
+    if (horizon == nullptr)
+        return 2;
+    juce::AudioBuffer<float> buffer (2, 512);
+    const auto play = [&] (std::vector<int> notes, double seconds) {
+        juce::MidiBuffer midi;
+        for (int n : notes)
+            midi.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
+        double tick = 0.0;
+        for (double t = 0.0; t < seconds; t += 512.0 / 48000.0)
+        {
+            buffer.clear();
+            processor.processBlock (buffer, midi);
+            midi.clear();
+            for (tick += 512.0 / 48000.0; tick >= 1.0 / 30.0; tick -= 1.0 / 30.0)
+                canvas.tick (1.0f / 30.0f);
+        }
+        juce::MidiBuffer off;
+        for (int n : notes)
+            off.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+        buffer.clear();
+        processor.processBlock (buffer, off);
+    };
+    const auto bandOf = [] (double hz) { return 64.0 * std::log (hz / 30.0) / std::log (16000.0 / 30.0); };
+    const std::vector<std::vector<int>> cases { { 33 }, { 45 }, { 57 }, { 69 }, { 81 }, { 48, 52, 55 } };
+    for (const auto& notes : cases)
+    {
+        play (notes, 1.0);
+        const auto& sp = horizon->getSpectrum();
+        std::printf ("notes");
+        for (int n : notes)
+            std::printf (" %d (%.0f Hz, band %.1f)", n, 440.0 * std::pow (2.0, (n - 69) / 12.0), bandOf (440.0 * std::pow (2.0, (n - 69) / 12.0)));
+        std::printf ("\n  ");
+        float lo = 1.0f, hi = 0.0f;
+        for (int b = 0; b < HorizonScreen::bins; ++b)
+        {
+            std::printf ("%d", juce::jlimit (0, 9, static_cast<int> (sp[(size_t) b] * 10.0f)));
+            lo = juce::jmin (lo, sp[(size_t) b]);
+            hi = juce::jmax (hi, sp[(size_t) b]);
+        }
+        std::printf ("   min %.2f max %.2f\n", lo, hi);
+        if (outDir.isNotEmpty()) // the horizon as it looks then
+        {
+            const auto img = canvas.createComponentSnapshot ({ 388, 778, 760, 182 }, true, 1.5f);
+            juce::String name ("horizon");
+            for (int n : notes)
+                name << "_" << n;
+            auto file = juce::File::getCurrentWorkingDirectory().getChildFile (outDir).getChildFile (name + ".png");
+            file.getParentDirectory().createDirectory();
+            file.deleteFile();
+            juce::FileOutputStream out (file);
+            juce::PNGImageFormat().writeImageToStream (img, out);
+        }
+        play ({}, 1.5); // silence between cases
+    }
+    return 0;
+}
+
 // --ui-load <seconds> <scale, 0 = as it opens> <tab> <instances> [idle]: that many plugin instances, each with its
 // editor open in a real window, as a host shows them. One real-time audio thread plays a five-note chord on every
 // instance in turn (as a host's audio thread does), unless idle. Reports the message thread's CPU (the thread the
@@ -489,6 +785,7 @@ int main (int argc, char** argv)
         for (const auto& a : args)
             if (a.startsWith ("fx") && a.substring (2).containsOnly ("0123456789") && a.length() > 2)
                 effect = a.substring (2).getIntValue();
+        showParameterIds = args.contains ("ids"); // ids: SHOW PARAMETER IDS on
         return runSnapshot (args[1], args[2].getIntValue(), static_cast<float> (args[3].getDoubleValue()), args.size() >= 5 ? args[4].getIntValue() : 0,
                             args.contains ("demo"), effect);
     }
@@ -500,6 +797,10 @@ int main (int argc, char** argv)
         return runBenchPage (args[1], static_cast<float> (args[2].getDoubleValue()), args[3].getIntValue(), args.contains ("native"));
     if (args.size() >= 3 && args[0] == "--bench")
         return runBench (args[1], static_cast<float> (args[2].getDoubleValue()));
+    if (args.size() >= 1 && args[0] == "--check-controls")
+        return runCheckControls (args.size() >= 2 ? args[1] : juce::String ("spatial_controls.txt"));
+    if (args.size() >= 1 && args[0] == "--horizon-probe")
+        return runHorizonProbe (args.size() >= 2 ? args[1] : juce::String());
     if (args.size() >= 5 && args[0] == "--ui-load")
         return runUiLoad (args[1].getDoubleValue(), static_cast<float> (args[2].getDoubleValue()), args[3].getIntValue(),
                           juce::jmax (1, args[4].getIntValue()), ! args.contains ("idle"));

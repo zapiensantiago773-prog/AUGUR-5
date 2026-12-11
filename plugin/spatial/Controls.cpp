@@ -29,6 +29,11 @@ juce::Path iconPath (Key::Icon icon)
 // The popup menus of choices and of the header, in the theme's colours.
 void showMenu (juce::PopupMenu& menu, juce::Component* target, std::function<void (int)> done)
 {
+    if (menuPickForTools)
+    {
+        done (menuPickForTools (menu));
+        return;
+    }
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), std::move (done));
 }
 } // namespace
@@ -125,6 +130,7 @@ LedKnob::LedKnob (APVTS& state, const juce::String& paramId, const juce::String&
     : link (state, paramId), name (n), d (diameter), role (Accent::of (c)), bipolar (bi),
       labelW (labelWidth > 0.0f ? labelWidth : static_cast<float> (diameter) + 40.0f)
 {
+    setComponentID (paramId);
     shown.snap (link.normalised());
     setTooltip (link.name());
     setRepaintsOnMouseActivity (false);
@@ -378,6 +384,7 @@ Key::Key (const juce::String& txt, juce::Colour c, Icon i, bool led) : text (txt
 void Key::bind (APVTS& state, const juce::String& paramId, int step)
 {
     link = ParamLink (state, paramId);
+    setComponentID (paramId);
     onStep = step;
     setTooltip (link.name());
     on = link.index() == onStep;
@@ -504,6 +511,7 @@ KeyGroup::KeyGroup (juce::StringArray i, juce::Colour c, int w, int g) : items (
 void KeyGroup::bind (APVTS& state, const juce::String& paramId)
 {
     link = ParamLink (state, paramId);
+    setComponentID (paramId);
     selected = juce::jlimit (0, items.size() - 1, link.index());
     slide.snap (static_cast<float> (selected));
 }
@@ -599,6 +607,7 @@ void KeyGroup::animate (float dt)
 
 Choice::Choice (APVTS& state, const juce::String& paramId, juce::Colour c) : link (state, paramId), items (link.choices()), role (Accent::of (c))
 {
+    setComponentID (paramId);
     shownIndex = link.index();
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }
@@ -672,6 +681,7 @@ void Choice::animate (float)
 
 AmountBar::AmountBar (APVTS& state, const juce::String& paramId) : link (state, paramId)
 {
+    setComponentID (paramId);
     shown.snap (link.normalised());
     baseTip = link.name();
     setTooltip (baseTip);
@@ -812,6 +822,7 @@ void AmountBar::animate (float dt)
 
 Fader3D::Fader3D (APVTS& state, const juce::String& paramId, const juce::String& l, juce::Colour c) : link (state, paramId), label (l), role (Accent::of (c))
 {
+    setComponentID (paramId);
     shownValue = link.normalised();
     setTooltip (link.name());
     setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
@@ -1046,6 +1057,7 @@ void Led::animate (float)
 
 VoiceCounter::VoiceCounter (APVTS& state, const juce::String& paramId) : link (state, paramId)
 {
+    setComponentID (paramId);
     setTooltip (link.name());
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }

@@ -6,7 +6,7 @@
 
 #include <deque>
 
-// The FX and AUGURY pages of AUGUR-5 SPATIAL, and its two panels (presets, settings).
+// The FX and AUGURY pages of AUGUR-5's interface, and its two panels (presets, settings).
 namespace augur5::spatial
 {
 
@@ -312,6 +312,7 @@ public:
         std::function<void()> fitScale;       // the largest size the screen holds
         std::function<void (ThemeId)> setTheme;
         std::function<void (bool)> setReducedMotion;
+        std::function<void (bool)> setShowIds; // SHOW PARAMETER IDS on every open window
         std::function<void()> save, install, addFolder, openFolder;
     };
     SettingsPanel (APVTS& state, Actions actions);

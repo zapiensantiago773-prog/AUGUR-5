@@ -24,7 +24,7 @@ int lfoSettingFor (int mask)
     return 0;
 }
 
-// The theme is the process's (like AUGUR-5's skins): every open SPATIAL editor follows it.
+// The theme is the process's: every open AUGUR-5 editor follows it.
 std::vector<SpatialEditor*>& openEditors()
 {
     static std::vector<SpatialEditor*> list;
@@ -244,6 +244,7 @@ void Canvas::buildMain()
         for (int i = 0; i < 4; ++i)
         {
             auto* k = waveKey (page, {}, icons[i], 310 + 42 * i, 472, teal, 38, 28);
+            k->setComponentID (P::lfo_wave); // (the IDs view and the checks find the parameter the key sets)
             const int bit = lfoButtonBits[i];
             k->setTooltip (tips[i]);
             k->follow = [this, bit] { return (lfoMasks[juce::jlimit (0, 7, lfoWave.index())] & bit) != 0; };
@@ -328,6 +329,7 @@ void Canvas::buildMod()
         for (int i = 0; i < 7; ++i)
         {
             auto* k = waveKey (page, {}, icons[i], 940 + 38 * i, 160, t.teal, 34, 26);
+            k->setComponentID (P::lfo2_wave);
             k->setTooltip (tips[i]);
             k->follow = [this, i] { return lfo2Wave.index() == i; };
             k->onChange = [this, i] (bool) { lfo2Wave.setIndex (i); }; // one of seven: a lit key stays lit
@@ -702,6 +704,8 @@ void Canvas::paint (juce::Graphics& g)
 
 void Canvas::paintOverChildren (juce::Graphics& g)
 {
+    if (showParameterIds && openPanel() == nullptr)
+        paintParameterIds (g);
     if (frameLog == juce::File() || frameStart == 0)
         return;
     const double ms = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - frameStart) * 1000.0;
@@ -715,6 +719,46 @@ void Canvas::paintOverChildren (juce::Graphics& g)
                          + juce::String (frameWorst, 3) + " ms\n");
     frameSum = frameWorst = 0.0;
     frameCount = 0;
+}
+
+// Each visible control's parameter ID on a tag at its top left, over everything (controls that share a parameter, as
+// the keys of one choice do, show it once). Drawn only while SHOW PARAMETER IDS is on.
+void Canvas::paintParameterIds (juce::Graphics& g)
+{
+    const auto& t = theme();
+    const auto font = Fonts::mono (9.0f);
+    juce::StringArray shown;
+    std::vector<juce::Rectangle<float>> placed; // a tag that would cover another one moves down below it
+    std::function<void (juce::Component&)> walk = [&] (juce::Component& c) {
+        for (auto* child : c.getChildren())
+        {
+            if (! child->isVisible())
+                continue;
+            const auto id = child->getComponentID();
+            if (id.isNotEmpty() && state.getParameter (id) != nullptr && ! shown.contains (id))
+            {
+                shown.add (id);
+                const auto at = getLocalArea (child, child->getLocalBounds()).toFloat();
+                const float w = juce::GlyphArrangement::getStringWidth (font, id) + 8.0f;
+                juce::Rectangle<float> tag (at.getX(), at.getY() - 2.0f, w, 13.0f);
+                for (int tries = 0; tries < 6; ++tries)
+                {
+                    const auto hit = std::find_if (placed.begin(), placed.end(), [&tag] (const auto& r) { return r.intersects (tag); });
+                    if (hit == placed.end())
+                        break;
+                    tag.setY (hit->getBottom() + 1.0f);
+                }
+                placed.push_back (tag);
+                g.setColour (t.dark ? juce::Colour (0xf0101218) : juce::Colour (0xf020242c));
+                g.fillRoundedRectangle (tag, 3.0f);
+                g.setColour (juce::Colours::white);
+                g.setFont (font);
+                g.drawText (id, tag, juce::Justification::centred, false);
+            }
+            walk (*child);
+        }
+    };
+    walk (*this);
 }
 
 void Canvas::paintBackground (juce::Graphics& g)
@@ -928,7 +972,7 @@ void Canvas::paintBackground (juce::Graphics& g)
         LayoutScope s (nullptr, "footer");
         drawText (g, "ANALOG SOUL  /  DIGITAL PRECISION", { 52.0f, 996.0f, 400.0f, 18.0f }, Fonts::jost (8.5f, false, 0.3f), t.caption,
                   juce::Justification::centredLeft);
-        drawText (g, "SPATIAL PREVIEW", { 900.0f, 996.0f, 230.0f, 18.0f }, Fonts::jost (8.5f, true, 0.3f), t.caption, juce::Justification::centredRight);
+        drawText (g, "A TONAL LAB INSTRUMENT", { 900.0f, 996.0f, 230.0f, 18.0f }, Fonts::jost (8.5f, true, 0.3f), t.caption, juce::Justification::centredRight);
     }
 }
 
@@ -979,6 +1023,11 @@ SpatialEditor::SpatialEditor (Augur5Processor& p) : AudioProcessorEditor (p), pr
     };
     settingsActions.setTheme = [] (ThemeId id) { applyTheme (id); };
     settingsActions.setReducedMotion = [this] (bool on) { canvas.onReducedMotion (on); };
+    settingsActions.setShowIds = [] (bool on) {
+        showParameterIds = on;
+        for (auto* e : openEditors())
+            e->canvas.repaint();
+    };
     settingsActions.save = presetActions.save;
     settingsActions.install = presetActions.install;
     settingsActions.addFolder = presetActions.addFolder;
@@ -1011,6 +1060,18 @@ void SpatialEditor::applyTheme (ThemeId id)
 {
     setTheme (id);
     saveSettings (id, reducedMotion);
+    for (auto* e : openEditors())
+    {
+        refreshLook (e->look);
+        e->canvas.themeChanged();
+        e->repaint();
+    }
+}
+
+void SpatialEditor::previewTheme (ThemeId id)
+{
+    settingsLoaded = true; // an editor opened later keeps it too
+    setTheme (id);
     for (auto* e : openEditors())
     {
         refreshLook (e->look);

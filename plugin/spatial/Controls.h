@@ -21,6 +21,10 @@ public:
 // A control's parameter. Read on the frame tick (no listener: automation moving a parameter on every audio block
 // never repaints a control outside the frame, D-063); written by the hand inside host gestures, so hosts record
 // automation and APVTS records undo.
+// Tools only (never set in the plugin): picks an item of a popup menu at once (returns its id, 0 = dismissed), so a
+// check can use a choice's list as a user does. Every control bound to a parameter carries its ID as componentID.
+inline std::function<int (const juce::PopupMenu&)> menuPickForTools;
+
 class ParamLink
 {
 public:
@@ -132,6 +136,7 @@ public:
 
     bool isOn() const noexcept { return on; }
     void setOn (bool shouldBeOn);
+    const juce::String& getText() const noexcept { return text; }
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -163,6 +168,8 @@ public:
     void bind (APVTS& state, const juce::String& paramId);
     int getSelected() const noexcept { return selected; }
     void setSelected (int index);
+    const juce::StringArray& getItems() const noexcept { return items; }
+    juce::Point<float> itemCentre (int i) const { return itemBounds (i).getCentre(); }
     std::function<void (int)> onChange;
     float fontPx = 9.5f;
 

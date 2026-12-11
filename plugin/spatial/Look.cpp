@@ -274,6 +274,15 @@ ThemeId loadSavedTheme()
             if (name == themeName (static_cast<ThemeId> (i)))
                 return static_cast<ThemeId> (i);
     }
+    // No theme chosen yet: the skin chosen in AUGUR-5 1.7 and earlier (its settings file, never written by this one).
+    if (auto old = juce::XmlDocument::parse (settingsFile().getSiblingFile ("settings.xml")))
+    {
+        const auto skin = old->getStringAttribute ("skin");
+        if (skin == "NEON")
+            return ThemeId::neon;
+        if (skin == "IMPERIAL")
+            return ThemeId::dark;
+    }
     return ThemeId::white;
 }
 

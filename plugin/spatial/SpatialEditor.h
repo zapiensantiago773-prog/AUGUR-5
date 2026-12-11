@@ -7,7 +7,7 @@
 namespace augur5::spatial
 {
 
-// The 1536 x 1024 design canvas of AUGUR-5 SPATIAL: header, tabs, the open page, the performance strip and the
+// The 1536 x 1024 design canvas of AUGUR-5's interface: header, tabs, the open page, the performance strip and the
 // footer. Every control is bound to its parameter; one frame tick reads the instrument and steps every animation.
 class Canvas final : public juce::Component
 {
@@ -39,6 +39,7 @@ public:
 
 private:
     void paintBackground (juce::Graphics&);
+    void paintParameterIds (juce::Graphics&); // SHOW PARAMETER IDS: each visible control's ID on a small tag
     void buildHeader();
     void buildMain();
     void buildMod();
@@ -115,6 +116,8 @@ public:
     Canvas& getCanvas() noexcept { return canvas; }
     void setScale (float scale);
     float fitScale() const;
+    // A theme for this process only (the tools' snapshots and checks): open editors follow, the user's choice stays.
+    static void previewTheme (ThemeId id);
 
 private:
     void timerCallback() override;

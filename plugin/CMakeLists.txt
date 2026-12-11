@@ -43,121 +43,7 @@ juce_add_binary_data(AugurBinary
         resources/brand/tonal_lab/tonal-lab-mark-brand.svg
 )
 
-target_sources(Augur5 PRIVATE
-    Parameters.h
-    ParameterLayout.h
-    ParameterLayout.cpp
-    Presets.h
-    Presets.cpp
-    LegacyEffects.h
-    LegacyEffects.cpp
-    AudioTap.h
-    AuguryModel.h
-    AuguryModel.cpp
-    PluginProcessor.h
-    PluginProcessor.cpp
-    PluginEditor.h
-    PluginEditor.cpp
-    gui/Theme.h
-    gui/Theme.cpp
-    gui/AugurLookAndFeel.h
-    gui/AugurLookAndFeel.cpp
-    gui/Widgets.h
-    gui/Widgets.cpp
-    gui/Displays.h
-    gui/Displays.cpp
-    gui/Horizon.h
-    gui/Horizon.cpp
-    gui/FxPage.h
-    gui/FxPage.cpp
-    gui/Overlays.h
-    gui/Overlays.cpp
-    gui/AuguryPage.h
-    gui/AuguryPage.cpp
-)
-
-target_compile_definitions(Augur5 PUBLIC
-    JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
-    JUCE_VST3_CAN_REPLACE_VST2=0
-)
-
-target_link_libraries(Augur5
-    PRIVATE
-        augur_dsp
-        AugurBinary
-        juce::juce_audio_utils
-        juce::juce_dsp
-    PUBLIC
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_lto_flags
-        juce::juce_recommended_warning_flags
-)
-
-
-# Factory library audit: a console app built from the same processor/preset sources, which plays every
-# factory preset through the real processor and checks its level (see tools/preset_audit).
-juce_add_console_app(augur_preset_audit PRODUCT_NAME "augur_preset_audit")
-target_include_directories(augur_preset_audit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_sources(augur_preset_audit PRIVATE
-    ${CMAKE_SOURCE_DIR}/tools/preset_audit/main.cpp
-    ${CMAKE_SOURCE_DIR}/tools/preset_audit/PackAnalysis.h
-    ${CMAKE_SOURCE_DIR}/tools/preset_audit/ThreadCpu.h
-    ${CMAKE_SOURCE_DIR}/tools/preset_audit/ThreadCpu.cpp
-    PluginProcessor.cpp
-    ParameterLayout.cpp
-    Presets.cpp
-    LegacyEffects.h
-    LegacyEffects.cpp
-    AuguryModel.cpp
-    PluginEditor.cpp
-    gui/Theme.cpp
-    gui/AugurLookAndFeel.cpp
-    gui/Widgets.cpp
-    gui/Displays.cpp
-    gui/Horizon.cpp
-    gui/FxPage.cpp
-    gui/Overlays.cpp
-    gui/AuguryPage.cpp
-)
-target_compile_definitions(augur_preset_audit PRIVATE
-    JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
-    JUCE_MODAL_LOOPS_PERMITTED=1
-    JucePlugin_Name="AUGUR-5"
-    JucePlugin_VersionString="${PROJECT_VERSION}"
-)
-target_link_libraries(augur_preset_audit PRIVATE
-    augur_dsp
-    AugurBinary
-    juce::juce_audio_utils
-    juce::juce_dsp
-    juce::juce_recommended_config_flags
-)
-
-# AUGUR-5 SPATIAL: a separate preview plugin built from the same engine, processor and presets, with the 3D,
-# light-emitting interface in plugin/spatial (WHITE, DARK and NEON themes). Its own plugin code and bundle id, so it
-# installs beside AUGUR-5 and never replaces it or the sessions that use it.
-juce_add_plugin(Augur5Spatial
-    PRODUCT_NAME "AUGUR-5 SPATIAL"
-    COMPANY_NAME "TONAL LAB"
-    COMPANY_COPYRIGHT "TONAL LAB"
-    BUNDLE_ID "com.tonallab.augur5spatial"
-    VERSION ${PROJECT_VERSION}
-    PLUGIN_MANUFACTURER_CODE Tnlb
-    PLUGIN_CODE Au5s
-    FORMATS ${AUGUR_FORMATS}
-    ICON_BIG resources/brand/augur5-app-icon.png
-    IS_SYNTH TRUE
-    NEEDS_MIDI_INPUT TRUE
-    NEEDS_MIDI_OUTPUT FALSE
-    IS_MIDI_EFFECT FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
-    VST3_CATEGORIES Instrument Synth
-    AU_MAIN_TYPE kAudioUnitType_MusicDevice
-    COPY_PLUGIN_AFTER_BUILD FALSE
-)
-
+# The processor, and the interface in plugin/spatial (WHITE, DARK and NEON themes; D-065).
 set(AUGUR_PROCESSOR_SOURCES
     Parameters.h
     ParameterLayout.h
@@ -188,16 +74,15 @@ set(AUGUR_SPATIAL_SOURCES
     spatial/SpatialEditor.cpp
 )
 
-target_sources(Augur5Spatial PRIVATE ${AUGUR_PROCESSOR_SOURCES} ${AUGUR_SPATIAL_SOURCES})
+target_sources(Augur5 PRIVATE ${AUGUR_PROCESSOR_SOURCES} ${AUGUR_SPATIAL_SOURCES})
 
-target_compile_definitions(Augur5Spatial PUBLIC
-    AUGUR_SPATIAL=1
+target_compile_definitions(Augur5 PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
 )
 
-target_link_libraries(Augur5Spatial
+target_link_libraries(Augur5
     PRIVATE
         augur_dsp
         AugurBinary
@@ -209,7 +94,35 @@ target_link_libraries(Augur5Spatial
         juce::juce_recommended_warning_flags
 )
 
-# The SPATIAL interface's checks, run without a host: the layout of every tab in every theme (exit code = issues),
+
+# Factory library audit: a console app built from the same processor/preset sources, which plays every
+# factory preset through the real processor and checks its level (see tools/preset_audit).
+juce_add_console_app(augur_preset_audit PRODUCT_NAME "augur_preset_audit")
+target_include_directories(augur_preset_audit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_sources(augur_preset_audit PRIVATE
+    ${CMAKE_SOURCE_DIR}/tools/preset_audit/main.cpp
+    ${CMAKE_SOURCE_DIR}/tools/preset_audit/PackAnalysis.h
+    ${CMAKE_SOURCE_DIR}/tools/preset_audit/ThreadCpu.h
+    ${CMAKE_SOURCE_DIR}/tools/preset_audit/ThreadCpu.cpp
+    ${AUGUR_PROCESSOR_SOURCES}
+    ${AUGUR_SPATIAL_SOURCES}
+)
+target_compile_definitions(augur_preset_audit PRIVATE
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_MODAL_LOOPS_PERMITTED=1
+    JucePlugin_Name="AUGUR-5"
+    JucePlugin_VersionString="${PROJECT_VERSION}"
+)
+target_link_libraries(augur_preset_audit PRIVATE
+    augur_dsp
+    AugurBinary
+    juce::juce_audio_utils
+    juce::juce_dsp
+    juce::juce_recommended_config_flags
+)
+
+# The interface's checks, run without a host: the layout of every tab in every theme (exit code = issues),
 # snapshots, and the paint and horizon timings (see tools/spatial_check).
 juce_add_console_app(augur_spatial_check PRODUCT_NAME "augur_spatial_check")
 target_include_directories(augur_spatial_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -221,11 +134,10 @@ target_sources(augur_spatial_check PRIVATE
     ${AUGUR_SPATIAL_SOURCES}
 )
 target_compile_definitions(augur_spatial_check PRIVATE
-    AUGUR_SPATIAL=1
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_MODAL_LOOPS_PERMITTED=1
-    JucePlugin_Name="AUGUR-5 SPATIAL"
+    JucePlugin_Name="AUGUR-5"
     JucePlugin_VersionString="${PROJECT_VERSION}"
 )
 target_link_libraries(augur_spatial_check PRIVATE

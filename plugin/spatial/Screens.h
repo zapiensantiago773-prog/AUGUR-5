@@ -234,8 +234,8 @@ private:
 // Milliseconds spent per part of the horizon (stars, sun, sea, to image, drawn), summed: the bench reads it.
 inline std::array<double, 5> horizonProfile {};
 
-// The horizon on a glass screen, made of grains of light: a sea whose swell rises with the output's spectrum and
-// rolls in from the horizon, under a sun that sheds sparks with the level and lays a glittering path on the water.
+// The horizon on a glass screen, made of grains of light: a sea that rises where the output's frequencies are (the
+// live spectrum along the front, over the Hz axis, receding toward the horizon), under a sun that sheds sparks with the level and lays a glittering path on the water.
 // WHITE: a day sea in ink on a pale sky. DARK: the night sea. NEON: a sunset of magenta and cyan over a lit grid.
 // The output is analysed on the message thread (an FFT per frame); the picture is rendered on a thread of its own and
 // the message thread only draws the finished frame.
@@ -254,6 +254,8 @@ public:
         testSpectrum = s;
         useTest = true;
     }
+    // Tools: what the screen shows now, per band (0..1, 30 Hz to 16 kHz on a log scale).
+    const std::array<float, bins>& getSpectrum() const noexcept { return spectrum; }
 
 private:
     static constexpr int layers = 44, seaRows = 48, columns = 150; // layers: the spectrum's history

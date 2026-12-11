@@ -65,6 +65,7 @@ AuguryModel::AuguryModel (juce::AudioProcessorValueTreeState& s) : state (s)
             discrete.push_back (isDiscrete (rp));
             structure.push_back (isVoiceStructure (rp->getParameterID()));
         }
+    buildModules();
     xParam = state.getParameter (P::morph_x);
     yParam = state.getParameter (P::morph_y);
     xRaw = state.getRawParameterValue (P::morph_x);
@@ -77,6 +78,72 @@ AuguryModel::AuguryModel (juce::AudioProcessorValueTreeState& s) : state (s)
     rtSlots.assign (params.size(), -1);
     bindingSlot.assign (params.size(), -1);
     markMirrored();
+}
+
+void AuguryModel::buildModules()
+{
+    moduleOf.assign (params.size(), -1);
+    roleOf.assign (params.size(), 0);
+    const auto indexOf = [this] (const juce::String& id) {
+        for (size_t i = 0; i < params.size(); ++i)
+            if (params[i]->getParameterID() == id)
+                return static_cast<int> (i);
+        return -1;
+    };
+    // One module: its settings (by prefix, or the IDs listed), its on switch (if any), its levels, what makes it act.
+    const auto add = [&] (const juce::String& prefix, juce::StringArray ids, const juce::String& gate, juce::StringArray levels,
+                          std::vector<std::pair<juce::String, int>> activeIf, float flipAt = 0.5f) {
+        Module m;
+        m.flipAt = flipAt;
+        const int index = static_cast<int> (modules.size());
+        for (int l = 0; l < juce::jmin (2, levels.size()); ++l)
+            m.levels[static_cast<size_t> (l)] = indexOf (levels[l]);
+        if (gate.isNotEmpty())
+            activeIf.insert (activeIf.begin(), { gate, 1 });
+        for (size_t t = 0; t < activeIf.size() && t < m.activeIf.size(); ++t)
+            m.activeIf[t] = { indexOf (activeIf[t].first), activeIf[t].second };
+        for (size_t i = 0; i < params.size(); ++i)
+        {
+            const auto id = params[i]->getParameterID();
+            const bool mine = (prefix.isNotEmpty() && id.startsWith (prefix)) || ids.contains (id) || id == gate || levels.contains (id);
+            if (! mine || moduleOf[i] >= 0 || structure[i])
+                continue;
+            moduleOf[i] = index;
+            roleOf[i] = id == gate ? 1 : (levels.contains (id) ? 2 : 0);
+            if (roleOf[i] == 0 && discrete[i])
+                m.discreteSettings.push_back (static_cast<int> (i));
+        }
+        modules.push_back (std::move (m));
+    };
+    for (const char* fx : { "drive", "chorus", "phaser", "flanger", "echo", "reverb", "comp" })
+    {
+        const juce::String prefix = juce::String ("fx_") + fx + "_";
+        add (prefix, {}, prefix + "on", { prefix + "mix" }, {});
+    }
+    add ("fuzz_", {}, P::fuzz_on, { P::fuzz_mix }, {});
+    add ("delay_", {}, P::delay_on, { P::delay_mix }, {});
+    add ("pm_", {}, P::pm_on, { P::pm_fenv_amt, P::pm_osc2_amt }, {});
+    // The oscillators act while heard, or while they modulate (ring, FM, OSC B as sync master or POLY-MOD source).
+    add ("osc1_", {}, {}, { P::mix_osc1 }, { { P::mix_osc1, 0 }, { P::mix_ring, 0 } }, 0.4f);
+    add ("osc2_", {}, {}, { P::mix_osc2 },
+         { { P::mix_osc2, 0 }, { P::mix_ring, 0 }, { P::pm_osc2_amt, 0 }, { P::osc1_sync, 1 }, { P::osc_xmod, 0 } }, 0.6f);
+    add ({}, { P::sub_oct }, {}, { P::mix_sub }, { { P::mix_sub, 0 } });
+    for (int slot = 1; slot <= 8; ++slot)
+        add ({}, { P::mmSrc (slot), P::mmDst (slot) }, {}, { P::mmAmt (slot) }, { { P::mmAmt (slot), 2 } });
+    jassert (static_cast<int> (modules.size()) <= maxModules);
+}
+
+bool AuguryModel::isActive (const Module& m, const float* v) noexcept
+{
+    for (const auto& t : m.activeIf)
+    {
+        if (t.index < 0)
+            continue;
+        const float x = v[t.index];
+        if ((t.kind == 0 && x > 1.0e-3f) || (t.kind == 1 && x > 0.5f) || (t.kind == 2 && std::abs (x - 0.5f) > 5.0e-4f))
+            return true;
+    }
+    return false;
 }
 
 void AuguryModel::setBindingSlots (const std::function<int (const juce::String&)>& slotOf)
@@ -276,10 +343,88 @@ void AuguryModel::blendInto (float x, float y, const std::array<bool, numCorners
     for (int i = 1; i < numCorners; ++i)
         if (w[static_cast<size_t> (i)] > w[static_cast<size_t> (strongest)])
             strongest = i;
+
+    // Each module: the corners where it acts (with a weight); between the two strongest of them, the one whose switches
+    // it takes (flipping at its own point of the way), and its level's dip where they disagree on a switch (zero at the
+    // flip: the switch changes in silence).
+    struct State
+    {
+        std::array<bool, numCorners> acts {};
+        float weight = 0.0f;
+        int lead = -1; // the corner whose switches and choices it takes
+        float dip = 1.0f;
+    };
+    std::array<State, maxModules> st {};
+    for (size_t m = 0; m < modules.size(); ++m)
+    {
+        auto& s = st[m];
+        int second = -1;
+        for (int c = 0; c < numCorners; ++c)
+        {
+            const auto cs = static_cast<size_t> (c);
+            if (w[cs] <= 0.0f || values[c] == nullptr || ! isActive (modules[m], values[c]))
+                continue;
+            s.acts[cs] = true;
+            s.weight += w[cs];
+            if (s.lead < 0 || w[cs] > w[static_cast<size_t> (s.lead)])
+            {
+                second = s.lead;
+                s.lead = c;
+            }
+            else if (second < 0 || w[cs] > w[static_cast<size_t> (second)])
+                second = c;
+        }
+        if (s.lead < 0 || second < 0)
+            continue;
+        // The way between the two corners (p, the lower index, to q): q's share of their weight. The switches are
+        // p's before the module's flip point and q's after it, whichever way the bird flies.
+        const int p = juce::jmin (s.lead, second), q = juce::jmax (s.lead, second);
+        const float wp = w[static_cast<size_t> (p)], wq = w[static_cast<size_t> (q)];
+        const float share = wq / juce::jmax (1.0e-6f, wp + wq);
+        s.lead = share < modules[m].flipAt ? p : q;
+        bool differ = false;
+        for (const int i : modules[m].discreteSettings)
+            differ = differ || values[p][i] != values[q][i];
+        if (differ)
+        {
+            const float d = juce::jlimit (0.0f, 1.0f, std::abs (share - modules[m].flipAt) / 0.08f);
+            s.dip = d * d * (3.0f - 2.0f * d); // smoothstep over 8 % of the way either side of the flip
+        }
+    }
+
     for (size_t i = 0; i < params.size(); ++i)
     {
         if (structure[i])
             continue; // stays as played
+        if (const int m = moduleOf[i]; m >= 0 && st[static_cast<size_t> (m)].weight > 1.0e-6f)
+        {
+            const auto& s = st[static_cast<size_t> (m)];
+            if (roleOf[i] == 1)
+            {
+                out[i] = 1.0f; // on while any corner with a weight uses it: its level does the fading
+                continue;
+            }
+            if (roleOf[i] == 2)
+            {
+                float plain = 0.0f; // the corners where it does not act add nothing
+                for (int c = 0; c < numCorners; ++c)
+                    if (s.acts[static_cast<size_t> (c)])
+                        plain += w[static_cast<size_t> (c)] * params[i]->convertFrom0to1 (values[c][i]);
+                out[i] = params[i]->convertTo0to1 (plain * s.dip);
+                continue;
+            }
+            if (discrete[i])
+            {
+                out[i] = values[s.lead][i];
+                continue;
+            }
+            float v = 0.0f; // its settings from the corners where it acts
+            for (int c = 0; c < numCorners; ++c)
+                if (s.acts[static_cast<size_t> (c)])
+                    v += w[static_cast<size_t> (c)] * values[c][i];
+            out[i] = v / s.weight;
+            continue;
+        }
         if (discrete[i])
         {
             out[i] = values[strongest][i];

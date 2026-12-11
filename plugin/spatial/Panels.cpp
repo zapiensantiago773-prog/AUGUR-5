@@ -2,7 +2,7 @@
 
 #include "../Parameters.h"
 
-// The SPATIAL panels: PRESETS and SETTINGS.
+// The panels: PRESETS and SETTINGS.
 namespace augur5::spatial
 {
 
@@ -512,13 +512,21 @@ SettingsPanel::SettingsPanel (APVTS& state, Actions a) : actions (std::move (a))
                  actions.setTheme (id);
          }),
          { x, card.getY() + 178, w, 28 });
-    auto* motion = key ("REDUCE MOTION", t.cobalt, x, card.getY() + 214, w);
+    const int halfW = (w - 8) / 2;
+    auto* motion = key ("REDUCE MOTION", t.cobalt, x, card.getY() + 214, halfW);
     motion->follow = [] { return reducedMotion; };
     motion->onChange = [this] (bool on) {
         if (actions.setReducedMotion)
             actions.setReducedMotion (on);
     };
     motion->setTooltip ("Gentler motion: controls settle at once, the sea slows down");
+    auto* ids = key ("SHOW PARAMETER IDS", t.cobalt, x + halfW + 8, card.getY() + 214, halfW);
+    ids->follow = [] { return showParameterIds; };
+    ids->onChange = [this] (bool on) {
+        if (actions.setShowIds)
+            actions.setShowIds (on);
+    };
+    ids->setTooltip ("Each control shows the ID hosts and presets know it by (automation, MIDI mapping)");
 
     // SOUND QUALITY
     auto* quality = add (std::make_unique<KeyGroup> (juce::StringArray { "ECO", "GREAT", "DIVINE" }, t.cobalt, 181, 4), { x, card.getY() + 284, w, 28 });
@@ -560,7 +568,7 @@ void SettingsPanel::paintContent (juce::Graphics& g)
     const auto p = card.toFloat();
     const float x = p.getX() + 24.0f;
     drawCaption (g, "WINDOW SIZE", { x, p.getY() + 54.0f, 300.0f, 12.0f });
-    drawCaption (g, "THEME AND MOTION", { x, p.getY() + 160.0f, 300.0f, 12.0f });
+    drawCaption (g, "DISPLAY", { x, p.getY() + 160.0f, 300.0f, 12.0f });
     drawCaption (g, "SOUND QUALITY  (OVERSAMPLING)", { x, p.getY() + 266.0f, 300.0f, 12.0f });
     drawCaption (g, "OSCILLATOR CIRCUIT", { x, p.getY() + 372.0f, 300.0f, 12.0f });
     drawCaption (g, "PRESETS", { x, p.getY() + 478.0f, 300.0f, 12.0f });
@@ -568,7 +576,7 @@ void SettingsPanel::paintContent (juce::Graphics& g)
     g.fillRect (x, p.getY() + 586.0f, p.getWidth() - 48.0f, 1.0f);
     {
         LayoutScope s (nullptr, "version");
-        drawText (g, juce::String ("AUGUR-5 SPATIAL  v") + JucePlugin_VersionString, { x, p.getY() + 604.0f, 260.0f, 40.0f },
+        drawText (g, juce::String ("AUGUR-5  \"3340\"  v") + JucePlugin_VersionString, { x, p.getY() + 604.0f, 260.0f, 40.0f },
                   Fonts::jost (10.0f, false, 0.15f), t.caption, juce::Justification::centredLeft);
     }
     drawBrand (g, { p.getRight() - 24.0f - 200.0f, p.getY() + 600.0f, 200.0f, 48.0f }, false,

@@ -713,7 +713,7 @@ void PresetScreen::animate (float)
 // HorizonScreen
 
 HorizonScreen::HorizonScreen (augur5::AudioTap& t, std::function<double()> sr)
-    : juce::Thread ("AUGUR-5 SPATIAL horizon"), tap (t), sampleRate (std::move (sr))
+    : juce::Thread ("AUGUR-5 horizon"), tap (t), sampleRate (std::move (sr))
 {
     setInterceptsMouseClicks (false, false);
     setOpaque (false);
@@ -773,6 +773,10 @@ void HorizonScreen::analyse (float dt)
             const auto copy = target;
             for (size_t i = 1; i + 1 < static_cast<size_t> (bins); ++i)
                 target[i] = juce::jmax (copy[i], 0.25f * copy[i - 1] + 0.5f * copy[i] + 0.25f * copy[i + 1]);
+            // Contrast: a note's fundamental and strong partials stand out of the broad body of its spectrum (a
+            // sawtooth fills every band above its note), so the sea rises where the notes are.
+            for (auto& v : target)
+                v = v * v * (1.6f - 0.6f * v);
         }
     }
     // Meter ballistics: up at once, down at 1.4 per second.
@@ -1172,8 +1176,8 @@ void HorizonScreen::renderField (const Job& job, juce::Image& target)
     mark (1);
 
     // The sea: a sheet of grains on swells rolling in toward the listener, spanning the whole width from the front to
-    // the horizon. Each grain circles as the waves pass (Gerstner waves, crests sharpen), the sound lifts the swell at
-    // its frequency and rolls in from the horizon, loud crests break into foam and spray, and the facets that tilt the
+    // the horizon. Each grain circles as the waves pass (Gerstner waves, crests sharpen), the sound raises a ridge at
+    // its frequency along the front and recedes toward the horizon, loud crests break into foam and spray, and the facets that tilt the
     // sun's light toward the eye glitter along its path.
     const float frac = juce::jlimit (0.0f, 0.999f, job.acc / rowPeriod (still));
     const float sunElev = 0.04f + 0.08f * level; // the sun climbs a little with the level
@@ -1193,9 +1197,10 @@ void HorizonScreen::renderField (const Job& job, juce::Image& target)
         // Rows by 1 / distance, crowding toward the horizon as a real sea does.
         const float z = 0.022f + 0.978f * std::pow ((static_cast<float> (i) + 0.5f) / static_cast<float> (seaRows), 1.3f);
         const float distance = 1.0f / z;
-        const float fade = (0.5f + 0.5f * smoothstep (0.02f, 0.12f, z)) * (1.0f - 0.6f * smoothstep (0.93f, 1.0f, z));
-        // The sound at this distance: the spectrum history rolls in from the horizon.
-        const float ageF = juce::jlimit (0.0f, static_cast<float> (layers) - 1.001f, z * static_cast<float> (layers) - frac);
+        const float fade = (0.5f + 0.5f * smoothstep (0.02f, 0.12f, z)) * (1.0f - 0.25f * smoothstep (0.95f, 1.0f, z));
+        // The sound at this distance: the live spectrum along the front, over the frequency axis, each moment then
+        // receding toward the horizon (what is heard now is where it is seen at full size, with no delay).
+        const float ageF = juce::jlimit (0.0f, static_cast<float> (layers) - 1.001f, (1.0f - z) * static_cast<float> (layers) - frac);
         const int a0 = static_cast<int> (ageF);
         const float af = ageF - static_cast<float> (a0);
         const auto& nearRow = job.history[static_cast<size_t> ((job.head - a0 + layers) % layers)];
@@ -1213,7 +1218,7 @@ void HorizonScreen::renderField (const Job& job, juce::Image& target)
                 return r[static_cast<size_t> (b0)] + (r[static_cast<size_t> (b0 + 1)] - r[static_cast<size_t> (b0)]) * bf;
             };
             const float sound = at (nearRow) + (at (farRow) - at (nearRow)) * af;
-            const float swell = 1.0f + 2.2f * sound;
+            const float swell = 1.0f + 1.4f * sound;
             const float x0 = (W * u - W * 0.5f) / (z * fy); // world position of the grain at rest
             const float d0 = distance;
             float height = 0.0f, dx = 0.0f, dd = 0.0f, slopeX = 0.0f, slopeD = 0.0f;
@@ -1229,7 +1234,7 @@ void HorizonScreen::renderField (const Job& job, juce::Image& target)
                 slopeD += a * wv.k * wv.dirD * cs;
             }
             const float crest = juce::jlimit (0.0f, 1.0f, 0.5f + 0.5f * height / (ampSum * swell));
-            const float lift = 0.22f * sound; // the sound's own swell
+            const float lift = 0.42f * sound; // the sound's own ridge, where its frequencies are
             const float zz = 1.0f / juce::jmax (0.3f, d0 + dd);
             const float x = cx + (x0 + dx) * zz * fy;
             const float y = horizonY + (camH - height - lift) * zz * fy;

@@ -6,7 +6,7 @@
 #include <map>
 #include <vector>
 
-// AUGUR-5 SPATIAL: the look of a 3D, light-emitting panel (from the design model in tools/design_lab), in three
+// AUGUR-5's interface: the look of a 3D, light-emitting panel (from the design model in tools/design_lab), in three
 // themes: WHITE (ceramic and daylight), DARK (graphite and a night sea) and NEON (black glass, every section edged with
 // a lit tube, the horizon a neon sunset). Controls are lit objects: ceramic domes in recessed wells with LED rings,
 // keys that light up from inside, dark glass screens.
@@ -48,13 +48,18 @@ const Theme& theme();
 void setTheme (ThemeId);
 ThemeId themeId();
 bool isDark();
-// The user's theme and motion choice, kept next to AUGUR-5's own settings (its skin is not touched).
+// The user's theme and motion choice (TONAL LAB/AUGUR-5/spatial.xml in the user's application data). With no choice
+// saved yet, the skin of AUGUR-5 1.7 and earlier (settings.xml) chooses: LIGHT opens WHITE, NEON NEON, IMPERIAL DARK.
 ThemeId loadSavedTheme();
 bool loadSavedReducedMotion();
 void saveSettings (ThemeId, bool reducedMotion);
 
 // Gentler motion (springs settle at once, the sea slows down): the choice of whoever finds motion hard to follow.
 inline bool reducedMotion = false;
+
+// SHOW PARAMETER IDS (SETTINGS): every control carries the ID hosts and presets know it by, for automation and MIDI
+// mapping. Off at every start, as on AUGUR-5 1.7.
+inline bool showParameterIds = false;
 
 // A section colour by its role (orange, cobalt, teal, violet, amber, grey), so a control follows the theme: WHITE's
 // orange is NEON's magenta. A colour that is not one of the theme's accents stays fixed.

@@ -18,7 +18,7 @@ $fonts.AddFontFile((Join-Path $root 'plugin\resources\fonts\Jost-Medium.ttf'))
 $michroma = $fonts.Families | Where-Object { $_.Name -like 'Michroma*' } | Select-Object -First 1
 $jost = $fonts.Families | Where-Object { $_.Name -like 'Jost*' } | Select-Object -First 1
 
-# The GUI's palette (plugin/gui/Theme.h).
+# The palette of the LIGHT interface of AUGUR-5 1.7 (plugin/gui/Theme.h, in git history).
 $paperTop = [System.Drawing.Color]::FromArgb(255, 255, 255, 255)
 $paperBottom = [System.Drawing.Color]::FromArgb(255, 233, 230, 224)
 $ink = [System.Drawing.Color]::FromArgb(255, 27, 27, 29)
