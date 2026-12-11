@@ -93,6 +93,7 @@ private:
     // Frame meter (only with AUGUR_SPATIAL_FRAMES=<file>): every paint of the canvas, its children included, timed on
     // the message thread with the host's own renderer; the mean and the worst of every 150 frames go to the file.
     juce::File frameLog;
+    float flyClock = -1.0f; // measurement only (AUGUR_SPATIAL_FLY): the bird circling the AUGURY field
     juce::int64 frameStart = 0;
     double frameSum = 0.0, frameWorst = 0.0;
     int frameCount = 0;

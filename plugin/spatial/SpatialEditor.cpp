@@ -97,6 +97,14 @@ Canvas::Canvas (Augur5Processor& p)
         const auto openTab = juce::SystemStats::getEnvironmentVariable ("AUGUR_SPATIAL_TAB", {});
         if (openTab.containsOnly ("0123456789") && openTab.isNotEmpty())
             showTab (juce::jlimit (0, numTabs - 1, openTab.getIntValue()));
+        // AUGUR_SPATIAL_FLY=1: the AUGURY page, the sound on the panel in all four corners, the bird circling (timing).
+        if (juce::SystemStats::getEnvironmentVariable ("AUGUR_SPATIAL_FLY", {}).isNotEmpty())
+        {
+            showTab (5);
+            for (int c = 0; c < AuguryModel::numCorners; ++c)
+                proc.getAugury().capture (c, "timing");
+            flyClock = 0.0f;
+        }
         // AUGUR_SPATIAL_FX=<n>: the FX page on that effect, switched on (its scene moving), to time the scenes.
         const auto openFx = juce::SystemStats::getEnvironmentVariable ("AUGUR_SPATIAL_FX", {});
         if (openFx.containsOnly ("0123456789") && openFx.isNotEmpty())
@@ -670,6 +678,14 @@ void Canvas::themeChanged()
 
 void Canvas::tick (float dt)
 {
+    if (flyClock >= 0.0f) // measurement only: the bird circles the field, as a hand flying it would
+    {
+        flyClock += dt;
+        auto& augury = proc.getAugury();
+        augury.beginMorph();
+        augury.setPosition ({ 0.5f + 0.38f * std::cos (flyClock * 0.9f), 0.5f + 0.38f * std::sin (flyClock * 0.9f) });
+        augury.endMorph();
+    }
     // While a panel is open the instrument is out of sight: only the panel moves.
     if (auto* p = openPanel())
     {

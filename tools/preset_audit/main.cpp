@@ -1703,8 +1703,9 @@ int checkAuguryGui()
             "CAPTURE filled corners A and D (their RECALL buttons are enabled)");
 
     // Fly the bird from A to D across the pad, then back to the middle, and let go.
-    const auto field = pad->getLocalBounds().toFloat().reduced (58.0f); // the field inside the screen's margin
-    const auto at = [field] (float x, float y) { return juce::Point<float> (field.getX() + x * field.getWidth(), field.getY() + y * field.getHeight()); };
+    // Where the field shows each point (the ground is drawn in perspective), as a user aims at it.
+    auto* field = dynamic_cast<sp::MorphField*> (pad);
+    const auto at = [field] (float x, float y) { return field->pointFor ({ x, y }); };
     auto source = juce::Desktop::getInstance().getMainMouseSource();
     const auto event = [&] (juce::Point<float> p, juce::Point<float> down, bool dragged) {
         const auto now = juce::Time::getCurrentTime();

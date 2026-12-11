@@ -141,8 +141,8 @@ private:
 //==============================================================================
 // AUGURY
 
-// The morph field: a dark screen quartered like the augur's patch of sky, the four captured sounds in its corners
-// (lit by their share of the blend) and a bird to drag between them, with the trail of its flight.
+// The morph field: the augur's patch of ground in depth under a night sky, the four captured sounds at its corners
+// (beacons as tall as their share of the blend, threads of light to the bird) and a bird to drag between them.
 class MorphField final : public juce::Component, public Animated, public juce::SettableTooltipClient
 {
 public:
@@ -152,9 +152,14 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void animate (float dt) override;
+    // Where a point of the field (MORPH X / Y, 0..1) is on screen, in this component (the checks aim the mouse there).
+    juce::Point<float> pointFor (juce::Point<float> normalised) const;
 
 private:
     juce::Rectangle<float> field() const;
+    float scaleAt (float v) const; // how much the ground shrinks at that depth (1 at the near edge)
+    juce::Point<float> project (juce::Point<float> normalised, float height = 0.0f) const;
+    juce::Point<float> unproject (juce::Point<float> p) const; // the point of the ground under p
     juce::Point<float> corner (int c) const;
     juce::Point<float> toField (juce::Point<float> normalised) const;
     void moveTo (juce::Point<float> p);
@@ -163,8 +168,9 @@ private:
     std::deque<juce::Point<float>> trail;
     juce::Point<float> shownBird { -1.0f, -1.0f };
     float flap = 0.0f;
+    float pulse = 1.0f; // the ring where the bird lands: 0 .. 1 (done)
     int shownRevision = -1;
-    PixelCache body; // the screen, its grid and circles
+    PixelCache body; // the screen, the sky, the ground and its grid
 };
 
 // A corner's badge, the name of its sound and its place; it also enables RECALL and CLEAR when the corner is filled.

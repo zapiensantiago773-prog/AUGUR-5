@@ -51,7 +51,15 @@ void drawBadge (juce::Graphics& g, juce::Rectangle<float> b, int c, bool filled,
 } // namespace
 
 //==============================================================================
-// MorphField
+// MorphField: the augur's patch of ground seen in depth (D-068). A and B on the far side, C and D in front; the
+// ground in mild perspective (the far edge 1 / (1 + tilt) of the near one), a lit grid, the sky glowing beyond it.
+// Each corner that holds a sound raises a beacon as tall as its share of the blend, and a thread of light runs
+// from the bird to it. The hand moves the bird to the point of the ground under it (the inverse of the projection).
+
+namespace
+{
+constexpr float tilt = 0.35f;
+} // namespace
 
 MorphField::MorphField (AuguryModel& m) : model (m)
 {
@@ -62,28 +70,36 @@ MorphField::MorphField (AuguryModel& m) : model (m)
 
 juce::Rectangle<float> MorphField::field() const { return getLocalBounds().toFloat().reduced (58.0f, 58.0f); }
 
-juce::Point<float> MorphField::corner (int c) const
+float MorphField::scaleAt (float v) const { return 1.0f / (1.0f + tilt * (1.0f - v)); }
+
+juce::Point<float> MorphField::project (juce::Point<float> n, float height) const
 {
     const auto f = field();
-    return { c % 2 == 0 ? f.getX() : f.getRight(), c < 2 ? f.getY() : f.getBottom() };
+    const float s = scaleAt (n.y);
+    const float horizon = (f.getY() * (1.0f + tilt) - f.getBottom()) / tilt; // where the ground would meet the sky
+    return { f.getCentreX() + (n.x - 0.5f) * f.getWidth() * s, horizon + (f.getBottom() - horizon) * s - height * s };
 }
 
-juce::Point<float> MorphField::toField (juce::Point<float> n) const
+juce::Point<float> MorphField::unproject (juce::Point<float> p) const
 {
     const auto f = field();
-    return { f.getX() + n.x * f.getWidth(), f.getY() + n.y * f.getHeight() };
+    const float horizon = (f.getY() * (1.0f + tilt) - f.getBottom()) / tilt;
+    const float s = juce::jlimit (1.0f / (1.0f + tilt), 1.0f, (p.y - horizon) / (f.getBottom() - horizon));
+    const float v = 1.0f - (1.0f / s - 1.0f) / tilt;
+    return { juce::jlimit (0.0f, 1.0f, 0.5f + (p.x - f.getCentreX()) / (f.getWidth() * s)), juce::jlimit (0.0f, 1.0f, v) };
 }
 
-void MorphField::moveTo (juce::Point<float> p)
-{
-    const auto f = field();
-    model.setPosition ({ juce::jlimit (0.0f, 1.0f, (p.x - f.getX()) / f.getWidth()), juce::jlimit (0.0f, 1.0f, (p.y - f.getY()) / f.getHeight()) });
-}
+juce::Point<float> MorphField::corner (int c) const { return project ({ c % 2 == 0 ? 0.0f : 1.0f, c < 2 ? 0.0f : 1.0f }); }
+juce::Point<float> MorphField::toField (juce::Point<float> normalised) const { return project (normalised); }
+juce::Point<float> MorphField::pointFor (juce::Point<float> normalised) const { return project (normalised); }
+
+void MorphField::moveTo (juce::Point<float> p) { model.setPosition (unproject (p)); }
 
 void MorphField::mouseDown (const juce::MouseEvent& e)
 {
     model.beginMorph();
     moveTo (e.position);
+    pulse = 0.0f; // a ring of light from where the bird lands
 }
 
 void MorphField::mouseDrag (const juce::MouseEvent& e) { moveTo (e.position); }
@@ -96,26 +112,68 @@ void MorphField::paint (juce::Graphics& g)
     const auto r = getLocalBounds().toFloat().reduced (2.0f);
     recordShape (r);
     const auto f = field();
+    const auto sky = emissive (t.violet), dawn = emissive (t.orange);
 
-    // The screen and the templum: a fine grid, the two axes, two circles of the sky.
+    // The screen, the sky beyond the ground, the ground and its grid, the templum's two circles (all still: cached).
     body.draw (g, {}, getWidth(), getHeight(), [&] (juce::Graphics& cg) {
         drawScreen (cg, r, 12.0f);
-        cg.setColour (t.screenGrid);
-        for (int i = 1; i < 12; ++i)
+        juce::Graphics::ScopedSaveState clip (cg);
+        cg.reduceClipRegion (r.reduced (1.0f).toNearestInt());
+        const float backY = corner (0).y;
+        cg.setGradientFill (juce::ColourGradient (sky.withAlpha (0.0f), 0.0f, r.getY(), sky.withAlpha (t.neon ? 0.26f : 0.16f), 0.0f, backY, false));
+        cg.fillRect (juce::Rectangle<float> (r.getX(), r.getY(), r.getWidth(), backY - r.getY()));
+        cg.setGradientFill (juce::ColourGradient (dawn.withAlpha (t.neon ? 0.3f : 0.18f), r.getCentreX(), backY, dawn.withAlpha (0.0f), r.getCentreX(),
+                                                  backY - 60.0f, true));
+        cg.fillRect (juce::Rectangle<float> (r.getX(), backY - 60.0f, r.getWidth(), 60.0f));
+        juce::Random stars (7);
+        for (int i = 0; i < 46; ++i)
         {
-            const float x = f.getX() + f.getWidth() * static_cast<float> (i) / 12.0f;
-            const float y = f.getY() + f.getHeight() * static_cast<float> (i) / 12.0f;
-            cg.fillRect (x, f.getY(), 0.8f, f.getHeight());
-            cg.fillRect (f.getX(), y, f.getWidth(), 0.8f);
+            const float x = r.getX() + 8.0f + stars.nextFloat() * (r.getWidth() - 16.0f);
+            const float y = r.getY() + 10.0f + std::pow (stars.nextFloat(), 1.4f) * (backY - r.getY() - 18.0f);
+            cg.setColour (juce::Colours::white.withAlpha (0.15f + 0.35f * stars.nextFloat()));
+            const float d = 0.8f + 1.1f * stars.nextFloat();
+            cg.fillEllipse (x - d * 0.5f, y - d * 0.5f, d, d);
         }
-        cg.setColour (t.screenGrid.brighter (0.6f));
-        cg.drawRect (f, 1.0f);
-        cg.fillRect (f.getCentreX() - 0.5f, f.getY(), 1.0f, f.getHeight());
-        cg.fillRect (f.getX(), f.getCentreY() - 0.5f, f.getWidth(), 1.0f);
-        for (const float k : { 0.24f, 0.46f })
+        // The ground: a faint sheet, then the grid fading toward the far side.
+        juce::Path ground;
+        ground.startNewSubPath (corner (0));
+        ground.lineTo (corner (1));
+        ground.lineTo (corner (3));
+        ground.lineTo (corner (2));
+        ground.closeSubPath();
+        cg.setGradientFill (juce::ColourGradient (sky.withAlpha (0.1f), 0.0f, backY, dawn.withAlpha (0.05f), 0.0f, f.getBottom(), false));
+        cg.fillPath (ground);
+        const auto grid = t.screenGrid.brighter (0.6f);
+        for (int i = 0; i <= 12; ++i)
         {
-            const float rr = juce::jmin (f.getWidth(), f.getHeight()) * k;
-            cg.drawEllipse (f.getCentreX() - rr, f.getCentreY() - rr, rr * 2.0f, rr * 2.0f, 0.9f);
+            const float k = static_cast<float> (i) / 12.0f;
+            const float fade = 0.3f + 0.7f * (scaleAt (k) - scaleAt (0.0f)) / (1.0f - scaleAt (0.0f));
+            cg.setColour (grid.withAlpha ((i == 6 ? 0.75f : 0.4f) * fade));
+            cg.drawLine ({ project ({ 0.0f, k }), project ({ 1.0f, k }) }, i == 6 ? 1.0f : 0.7f);
+            for (int b = 0; b < 4; ++b) // the lines running away, in bands that fade
+            {
+                const float v0 = static_cast<float> (b) / 4.0f, v1 = static_cast<float> (b + 1) / 4.0f;
+                const float fb = 0.3f + 0.7f * (scaleAt (0.5f * (v0 + v1)) - scaleAt (0.0f)) / (1.0f - scaleAt (0.0f));
+                cg.setColour (grid.withAlpha ((i == 6 ? 0.75f : 0.4f) * fb));
+                cg.drawLine ({ project ({ k, v0 }), project ({ k, v1 }) }, i == 6 ? 1.0f : 0.7f);
+            }
+        }
+        cg.setColour (sky.withAlpha (0.55f));
+        cg.strokePath (ground, juce::PathStrokeType (1.2f));
+        for (const float radius : { 0.24f, 0.46f }) // the templum's circles, lying on the ground
+        {
+            juce::Path circle;
+            for (int i = 0; i <= 96; ++i)
+            {
+                const float a = juce::MathConstants<float>::twoPi * static_cast<float> (i) / 96.0f;
+                const auto pt = project ({ 0.5f + radius * std::cos (a), 0.5f + radius * std::sin (a) });
+                if (i == 0)
+                    circle.startNewSubPath (pt);
+                else
+                    circle.lineTo (pt);
+            }
+            cg.setColour (grid.withAlpha (0.45f));
+            cg.strokePath (circle, juce::PathStrokeType (0.9f));
         }
     });
 
@@ -123,41 +181,90 @@ void MorphField::paint (juce::Graphics& g)
     g.reduceClipRegion (r.reduced (1.0f).toNearestInt());
     const auto w = model.weights();
     const bool active = model.filledCount() >= 2;
+    const auto bird = model.getPosition();
+    const auto birdAt = project (bird);
+    const float birdScale = scaleAt (bird.y);
+
+    // Pools of light under the corners, and the threads from the bird to them.
     for (int c = 0; c < AuguryModel::numCorners; ++c)
     {
-        const auto at = corner (c);
+        const float weight = active && model.isFilled (c) ? w[static_cast<size_t> (c)] : 0.0f;
+        if (weight <= 0.001f)
+            continue;
+        const auto colour = emissive (cornerColour (c));
+        const float s = scaleAt (c < 2 ? 0.0f : 1.0f);
+        drawGlow (g, corner (c), f.getWidth() * (0.07f + 0.2f * weight) * s, colour, 0.25f + 0.6f * weight);
+        juce::Path thread;
+        thread.startNewSubPath (birdAt);
+        thread.lineTo (corner (c));
+        g.setColour (colour.withAlpha (0.1f + 0.25f * weight));
+        g.strokePath (thread, juce::PathStrokeType (2.0f + 7.0f * weight, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour (colour.withAlpha (0.35f + 0.6f * weight));
+        g.strokePath (thread, juce::PathStrokeType (0.8f + 1.6f * weight, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    // The beacons: a column of light at each corner as tall as its share of the blend (a short stub when it holds a
+    // sound but weighs nothing; none when it is empty), the badge at its foot, the name and share beside it.
+    for (int c = 0; c < AuguryModel::numCorners; ++c)
+    {
         const bool filled = model.isFilled (c);
         const float weight = active && filled ? w[static_cast<size_t> (c)] : 0.0f;
-        if (weight > 0.001f)
-            drawGlow (g, at, f.getWidth() * (0.16f + 0.42f * weight), cornerColour (c), 0.18f + 0.55f * weight);
-        drawBadge (g, juce::Rectangle<float> (32.0f, 32.0f).withCentre (at), c, filled, true);
-        const bool left = c % 2 == 0, top = c < 2;
-        const juce::Rectangle<float> label (left ? at.x + 24.0f : at.x - 24.0f - 250.0f, top ? at.y - 34.0f : at.y + 18.0f, 250.0f, 16.0f);
-        const auto just = left ? juce::Justification::centredLeft : juce::Justification::centredRight;
+        const auto colour = emissive (cornerColour (c));
+        const auto base = corner (c);
+        const float s = scaleAt (c < 2 ? 0.0f : 1.0f);
+        if (filled)
+        {
+            const auto top = project ({ c % 2 == 0 ? 0.0f : 1.0f, c < 2 ? 0.0f : 1.0f }, 18.0f + 150.0f * weight);
+            // Solid colours only: a gradient brush built every frame costs more than the whole beacon.
+            g.setColour (colour.withAlpha (0.22f));
+            g.fillRoundedRectangle (juce::Rectangle<float> (base.x - 8.0f * s, top.y, 16.0f * s, base.y - top.y), 8.0f * s);
+            g.setColour (colour.withAlpha (0.75f));
+            g.fillRect (juce::Rectangle<float> (base.x - 2.0f * s, top.y, 4.0f * s, base.y - top.y));
+            g.setColour (juce::Colours::white.withAlpha (0.7f));
+            g.fillRect (juce::Rectangle<float> (base.x - 0.7f * s, top.y + 2.0f, 1.4f * s, base.y - top.y - 2.0f));
+            drawGlow (g, top, (10.0f + 22.0f * weight) * s, colour, 0.35f + 0.6f * weight);
+        }
+        drawBadge (g, juce::Rectangle<float> (32.0f * s, 32.0f * s).withCentre (base), c, filled, true);
+        // Names: beside the far corners (outside the ground), under the near ones.
+        const bool left = c % 2 == 0, far = c < 2;
+        juce::Rectangle<float> label;
+        if (far)
+            label = left ? juce::Rectangle<float> (r.getX() + 12.0f, base.y - 8.0f, base.x - 22.0f - r.getX() - 12.0f, 16.0f)
+                         : juce::Rectangle<float> (base.x + 22.0f, base.y - 8.0f, r.getRight() - 12.0f - base.x - 22.0f, 16.0f);
+        else
+            label = { left ? base.x + 24.0f : base.x - 24.0f - 250.0f, base.y + 18.0f, 250.0f, 16.0f };
+        const auto just = far ? (left ? juce::Justification::centredRight : juce::Justification::centredLeft)
+                              : (left ? juce::Justification::centredLeft : juce::Justification::centredRight);
         drawText (g, filled ? model.getName (c) : juce::String ("EMPTY"), label, Fonts::jost (12.0f, filled, 0.02f), filled ? t.screenText : t.screenCaption,
                   just);
         if (filled && active)
-            drawText (g, juce::String (juce::roundToInt (weight * 100.0f)) + " %", label.translated (0.0f, top ? -17.0f : 17.0f), Fonts::mono (9.0f),
-                      emissive (cornerColour (c)), just);
+            drawText (g, juce::String (juce::roundToInt (weight * 100.0f)) + " %", label.translated (0.0f, 17.0f), Fonts::mono (9.0f), colour, just);
     }
 
-    // The flight's trail, then the bird.
+    // The flight's trail on the ground, then the bird: its shadow, a ring where it landed, its light.
     for (size_t i = 1; i < trail.size(); ++i)
     {
-        g.setColour (t.screenText.withAlpha (0.45f * static_cast<float> (i) / static_cast<float> (trail.size())));
-        g.drawLine ({ toField (trail[i - 1]), toField (trail[i]) }, 1.2f);
+        g.setColour (t.screenText.withAlpha (0.5f * static_cast<float> (i) / static_cast<float> (trail.size())));
+        g.drawLine ({ toField (trail[i - 1]), toField (trail[i]) }, 1.4f * scaleAt (trail[i].y));
     }
-    const auto p = toField (model.getPosition());
-    drawGlow (g, p, 34.0f, t.orange, 0.55f);
-    g.setColour (emissive (t.orange).withAlpha (0.5f));
-    g.drawEllipse (p.x - 15.0f, p.y - 15.0f, 30.0f, 30.0f, 1.0f);
+    g.setColour (juce::Colours::black.withAlpha (0.45f));
+    g.fillEllipse (juce::Rectangle<float> (30.0f * birdScale, 10.0f * birdScale).withCentre (birdAt.translated (0.0f, 6.0f * birdScale)));
+    if (pulse < 1.0f)
+    {
+        const float ring = (16.0f + 90.0f * pulse) * birdScale;
+        g.setColour (emissive (t.orange).withAlpha (0.7f * (1.0f - pulse)));
+        g.drawEllipse (juce::Rectangle<float> (ring * 2.0f, ring * 1.1f).withCentre (birdAt), 1.6f);
+    }
+    drawGlow (g, birdAt, 38.0f * birdScale, t.orange, 0.6f);
+    g.setColour (emissive (t.orange).withAlpha (0.55f));
+    g.drawEllipse (juce::Rectangle<float> (30.0f * birdScale, 30.0f * birdScale).withCentre (birdAt), 1.0f);
     g.setColour (juce::Colours::white);
-    g.strokePath (birdPath (12.0f, reducedMotion ? 0.3f : std::sin (flap)), juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
-                  juce::AffineTransform::translation (p.x, p.y));
+    g.strokePath (birdPath (13.0f * birdScale, reducedMotion ? 0.3f : std::sin (flap)),
+                  juce::PathStrokeType (1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), juce::AffineTransform::translation (birdAt.x, birdAt.y));
 
     if (! active)
         drawText (g, "Capture a sound into two or more corners, then fly the bird between them.",
-                  { f.getX(), f.getCentreY() + 86.0f, f.getWidth(), 16.0f }, Fonts::jost (10.5f, false, 0.04f), t.screenCaption,
+                  { f.getX(), project ({ 0.5f, 0.78f }).y, f.getWidth(), 16.0f }, Fonts::jost (10.5f, false, 0.04f), t.screenCaption,
                   juce::Justification::centred);
     drawScreenGlass (g, r, 12.0f);
 }
@@ -183,6 +290,11 @@ void MorphField::animate (float dt)
         shownRevision = model.getRevision();
         moved = true;
     }
+    if (pulse < 1.0f)
+    {
+        pulse = reducedMotion ? 1.0f : juce::jmin (1.0f, pulse + dt / 0.9f);
+        moved = true;
+    }
     if (moved || p != shownBird)
     {
         shownBird = p;
@@ -192,8 +304,7 @@ void MorphField::animate (float dt)
     {
         // Only the wings beat: repaint the bird alone.
         flap += dt * 7.5f;
-        const auto at = toField (p);
-        repaint (juce::Rectangle<float> (72.0f, 72.0f).withCentre (at).getSmallestIntegerContainer());
+        repaint (juce::Rectangle<float> (80.0f, 80.0f).withCentre (project (p)).getSmallestIntegerContainer());
     }
 }
 

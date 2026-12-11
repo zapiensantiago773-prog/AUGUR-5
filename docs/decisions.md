@@ -1178,3 +1178,26 @@ Pedido del usuario: las pantallas de los efectos (Hz, etc.) más llamativas y fu
   - `--check-layout`: 0 problemas, con los 9 editores en los 3 temas.
   - Capturas: `docs/spatial/fx_scenes_neon.png` (las 9 escenas, encendidas) y `docs/spatial/neon_fx_echo.png`.
   - `--snapshot ... fx<n> fxon` toma la captura con el efecto encendido.
+
+## D-068 · AUGURY: el campo MORPH en 3D (2026-12-11)
+Pedido del usuario: "la pantalla del augury, ¿se podría mejorar?", en la línea de D-067.
+- **El campo es un terreno en perspectiva suave:**
+  - A y B quedan al fondo, C y D al frente; el borde lejano mide 1 / 1.35 del cercano;
+  - la grilla luminosa se desvanece hacia el fondo, sobre ella se apoyan los dos círculos del templum, y un cielo nocturno con estrellas brilla más allá del terreno;
+  - todo eso es fijo y queda en caché.
+- **La mezcla, a la vista:**
+  - cada esquina con sonido levanta un faro de su color, tan alto como su peso en la mezcla, con un charco de luz al pie;
+  - del ave salen hilos de luz a cada esquina, más gruesos y brillantes cuanto más pesa;
+  - el ave proyecta sombra y emite un anillo al posarse;
+  - los nombres van al costado de las esquinas lejanas, fuera del terreno, y debajo de las cercanas.
+- **Mano exacta:** el ave va al punto del terreno bajo el cursor (la inversa de la proyección).
+  - `MorphField::pointFor` dice dónde se ve cada punto, y `--check-augury-gui` apunta con él.
+  - Pasa entero: las esquinas son exactamente su sonido y el centro es el promedio del corte.
+- **Costo** (ventana real, 1.5x físico, el ave volando en círculo; medición solo con `AUGUR_SPATIAL_FLY=1`):
+  - con los faros y los hilos pintados con degradados, 2.6 ms por cuadro;
+  - el campo plano anterior, en el mismo vuelo, costaba 1.30 ms;
+  - la causa: crear el pincel de cada degradado en cada cuadro. Con colores sólidos quedó en 1.31 ms, igual que antes.
+- **Comprobaciones:**
+  - `--check-augury-gui` y `--check-layout`: 0 problemas.
+  - `--snapshot out.png <tema> 1 5 demo`: AUGURY con cuatro sonidos y el ave entre ellos.
+  - La captura está en `docs/spatial/white_augury.png`.

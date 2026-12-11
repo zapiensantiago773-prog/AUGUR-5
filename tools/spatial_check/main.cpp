@@ -163,6 +163,24 @@ int runSnapshot (const juce::String& path, int themeIndex, float scale, int tab,
             if (auto* p = rig.processor.getParameters().getParameter (fx::onParam (effect)))
                 p->setValueNotifyingHost (1.0f);
     }
+    if (tab == 5 && demo) // AUGURY with four sounds in the corners and the bird between them
+    {
+        auto& presets = rig.processor.getPresets();
+        auto& augury = rig.processor.getAugury();
+        const char* sounds[] { "Warm Horizon", "Sync Lead", "Fat Bass", "Poly Strings" };
+        for (int c = 0; c < 4; ++c)
+        {
+            presets.loadFactory (presets.findFactory (sounds[c]));
+            augury.capture (c, sounds[c]);
+        }
+        augury.beginMorph();
+        for (int i = 0; i <= 20; ++i) // a short flight, so the trail shows
+        {
+            augury.setPosition ({ 0.15f + 0.015f * static_cast<float> (i), 0.2f + 0.02f * static_cast<float> (i) });
+            rig.run (1.0 / 30.0);
+        }
+        augury.endMorph();
+    }
     rig.run (1.0);
     if (tab == Canvas::numTabs)
         rig.canvas->openPresets(); // tab 6: the PRESETS panel
