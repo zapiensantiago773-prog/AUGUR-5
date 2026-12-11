@@ -1152,3 +1152,29 @@ Pedido del usuario: "en el augury había notado una distorsión medio fea de los
   - El peor bache, −9.7 dB durante unos 0.2 s, está en Sync Lead → Fat Bass: el oscilador A, que casi solo forma ese sonido, pasa por cero al 40 % para cambiar su sincronía y su afinación sin un salto.
   - Sin cambio: el modelo de filtro, las ondas de los LFO, ARP y LEGATO siguen cambiando en x = 0.5 sin desvanecerse. No tienen un nivel que bajar y no dieron clics.
 - **Tiempo real:** la mezcla usa solo memoria fija (`maxModules` = 24); los módulos se arman una vez, en el constructor.
+
+## D-067 · Las pantallas de los efectos, en 3D (2026-12-11)
+Pedido del usuario: las pantallas de los efectos (Hz, etc.) más llamativas y futuristas, que se vean en 3D, como el horizonte pero de acuerdo con cada efecto, para que no sean tan planas ni simples.
+- **Una cámara para todas** (`FxScreens.cpp`, `Camera`):
+  - mira sobre el piso de la pantalla hacia un horizonte; x va a lo ancho, z hacia el fondo, y hacia arriba;
+  - las líneas se afinan y se desvanecen con la distancia;
+  - las filas se dibujan del fondo al frente, y el área bajo cada una, rellena con el vidrio de la pantalla, oculta lo que queda detrás;
+  - el piso es una grilla luminosa con un resplandor del color del efecto en el horizonte, y queda en caché.
+- **Una escena por efecto:**
+  - **DRIVE:** la misma forma de onda por la curva del modelo, de un nivel suave al fondo a la saturación completa al frente.
+  - **CHORUS:** cada línea BBD es una hélice que gira con su LFO; las muestras ("baldes") viajan hacia la salida, al frente.
+  - **PHASER y FLANGER:** la respuesta en Hz de cada momento del barrido; el presente al frente y el pasado alejándose. Se ve el movimiento de los notches.
+  - **DELAY:** las repeticiones son columnas de luz en un corredor diagonal, con alturas en dB para que se lea toda la serie. Un pulso recorre el corredor al ritmo del eco.
+  - **TAPE ECHO:** el loop de cinta en perspectiva, con el óxido girando, los cabezales encendidos según el MODE y el resorte como una bobina que vibra al sonar.
+  - **REVERB:** el relieve de la caída, con la frecuencia a lo ancho y el tiempo hacia el frente: el golpe al fondo y la cola acercándose. Los agudos caen antes con DAMPING y los graves bajan bajo LOW CUT. Una barrida de luz recorre el tiempo.
+  - **BUS COMP:** la reducción de ganancia de los últimos momentos como columnas en diagonal, el presente al frente, con su escala en dB.
+  - **FUZZ:** cuatro paneles de vidrio en profundidad (entrada, etapa 1, etapa 2, tono), cada uno con su nombre en la parte que queda a la vista.
+- **Movimiento:**
+  - cada escena se mueve mientras su efecto está encendido;
+  - apagado o con REDUCE MOTION, queda quieta y se repinta solo cuando cambia un parámetro;
+  - las escenas de PHASER, FLANGER y BUS COMP guardan los últimos 44 cuadros de su valor en vivo.
+- **Costo** (ventana real, 1.5x físico, cada escena moviéndose; medición solo con `AUGUR_SPATIAL_FX=<n>`, que abre esa escena con su efecto encendido): de 0.96 a 1.95 ms por cuadro de media, dentro del presupuesto de 2 ms. PHASER y FLANGER pasaron de 22 a 18 filas tras medir 2.07 ms. `augur_spatial_check --bench-fx` mide cada escena fuera de ventana; su imagen nativa nueva por cuadro exagera el costo (5–10 ms), así que manda la ventana real.
+- **Comprobaciones:**
+  - `--check-layout`: 0 problemas, con los 9 editores en los 3 temas.
+  - Capturas: `docs/spatial/fx_scenes_neon.png` (las 9 escenas, encendidas) y `docs/spatial/neon_fx_echo.png`.
+  - `--snapshot ... fx<n> fxon` toma la captura con el efecto encendido.

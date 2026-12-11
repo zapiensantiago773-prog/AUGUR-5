@@ -149,7 +149,7 @@ int runCheck (const juce::String& outPath)
 }
 
 // tab -1: the horizon screen alone (its pixels at the scale).
-int runSnapshot (const juce::String& path, int themeIndex, float scale, int tab, bool demo, int effect)
+int runSnapshot (const juce::String& path, int themeIndex, float scale, int tab, bool demo, int effect, bool effectOn = false)
 {
     // Built in WHITE, then switched (as a user does): the picture shows that the controls follow the theme.
     Rig rig (ThemeId::white, demo);
@@ -157,7 +157,12 @@ int runSnapshot (const juce::String& path, int themeIndex, float scale, int tab,
     rig.canvas->themeChanged();
     rig.canvas->showTab (juce::jlimit (0, Canvas::numTabs - 1, tab));
     if (effect >= 0)
+    {
         rig.canvas->showEffect (effect);
+        if (effectOn) // fxon: the effect switched on, its scene lit and moving
+            if (auto* p = rig.processor.getParameters().getParameter (fx::onParam (effect)))
+                p->setValueNotifyingHost (1.0f);
+    }
     rig.run (1.0);
     if (tab == Canvas::numTabs)
         rig.canvas->openPresets(); // tab 6: the PRESETS panel
@@ -227,6 +232,57 @@ int runBenchPage (const juce::String& outPath, float scale, int tab, bool native
              << "x, ms per paint (mean / worst):\n";
         for (size_t i = 0; i < juce::jmin<size_t> (8, costs.size()); ++i)
             text << "  " << costs[i].name << ": " << juce::String (costs[i].total / frames, 3) << " / " << juce::String (costs[i].worst, 3) << "\n";
+    }
+    juce::File (juce::File::getCurrentWorkingDirectory().getChildFile (outPath)).appendText (text);
+    std::cout << text;
+    return 0;
+}
+
+// --bench-fx report.txt <scale> [native]: each effect's scene, the effect on (moving), NEON (the most bloom): ms per
+// paint of the FX page's screen, which repaints every frame while its effect runs.
+int runBenchFx (const juce::String& outPath, float scale, bool native)
+{
+    const std::unique_ptr<juce::ImageType> imageType = native ? std::unique_ptr<juce::ImageType> (new juce::NativeImageType())
+                                                             : std::unique_ptr<juce::ImageType> (new juce::SoftwareImageType());
+    juce::String text;
+    text << (native ? "native" : "software") << ", NEON, FX screen at " << juce::String (scale, 2) << "x, ms per paint (mean / worst):\n";
+    for (int fx = 0; fx < fx::count; ++fx)
+    {
+        Rig rig (ThemeId::neon);
+        rig.canvas->showTab (4);
+        rig.canvas->showEffect (fx);
+        if (auto* p = rig.processor.getParameters().getParameter (fx::onParam (fx)))
+            p->setValueNotifyingHost (1.0f);
+        rig.run (0.5);
+        FxScreen* screen = nullptr;
+        std::function<void (juce::Component&)> find = [&] (juce::Component& c) {
+            for (auto* child : c.getChildren())
+            {
+                if (auto* s = dynamic_cast<FxScreen*> (child))
+                    screen = s;
+                find (*child);
+            }
+        };
+        find (*rig.canvas);
+        if (screen == nullptr)
+            return 1;
+        double total = 0.0, worst = 0.0;
+        constexpr int frames = 60;
+        for (int f = 0; f < frames; ++f)
+        {
+            rig.run (1.0 / 30.0);
+            juce::Image img (juce::Image::ARGB, juce::roundToInt (screen->getWidth() * scale), juce::roundToInt (screen->getHeight() * scale), true, *imageType);
+            const auto t0 = juce::Time::getHighResolutionTicks();
+            {
+                juce::Graphics g (img);
+                g.addTransform (juce::AffineTransform::scale (scale));
+                screen->paintEntireComponent (g, false);
+            }
+            const double ms = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0) * 1000.0;
+            total += ms;
+            worst = juce::jmax (worst, ms);
+        }
+        text << "  " << fx::title (fx) << ": " << juce::String (total / frames, 3) << " / " << juce::String (worst, 3) << "\n";
     }
     juce::File (juce::File::getCurrentWorkingDirectory().getChildFile (outPath)).appendText (text);
     std::cout << text;
@@ -787,7 +843,7 @@ int main (int argc, char** argv)
                 effect = a.substring (2).getIntValue();
         showParameterIds = args.contains ("ids"); // ids: SHOW PARAMETER IDS on
         return runSnapshot (args[1], args[2].getIntValue(), static_cast<float> (args[3].getDoubleValue()), args.size() >= 5 ? args[4].getIntValue() : 0,
-                            args.contains ("demo"), effect);
+                            args.contains ("demo"), effect, args.contains ("fxon"));
     }
     if (args.size() >= 4 && args[0] == "--profile")
         return runProfile (args[1], static_cast<float> (args[2].getDoubleValue()), args[3].getIntValue(), args.contains ("native"));
@@ -795,6 +851,8 @@ int main (int argc, char** argv)
         return runUploadBench (args[1].getIntValue(), args[2].getIntValue());
     if (args.size() >= 4 && args[0] == "--bench-page")
         return runBenchPage (args[1], static_cast<float> (args[2].getDoubleValue()), args[3].getIntValue(), args.contains ("native"));
+    if (args.size() >= 3 && args[0] == "--bench-fx")
+        return runBenchFx (args[1], static_cast<float> (args[2].getDoubleValue()), args.contains ("native"));
     if (args.size() >= 3 && args[0] == "--bench")
         return runBench (args[1], static_cast<float> (args[2].getDoubleValue()));
     if (args.size() >= 1 && args[0] == "--check-controls")

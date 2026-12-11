@@ -97,6 +97,16 @@ Canvas::Canvas (Augur5Processor& p)
         const auto openTab = juce::SystemStats::getEnvironmentVariable ("AUGUR_SPATIAL_TAB", {});
         if (openTab.containsOnly ("0123456789") && openTab.isNotEmpty())
             showTab (juce::jlimit (0, numTabs - 1, openTab.getIntValue()));
+        // AUGUR_SPATIAL_FX=<n>: the FX page on that effect, switched on (its scene moving), to time the scenes.
+        const auto openFx = juce::SystemStats::getEnvironmentVariable ("AUGUR_SPATIAL_FX", {});
+        if (openFx.containsOnly ("0123456789") && openFx.isNotEmpty())
+        {
+            const int fxId = juce::jlimit (0, fx::count - 1, openFx.getIntValue());
+            showTab (4);
+            showEffect (fxId);
+            if (auto* on = state.getParameter (fx::onParam (fxId)))
+                on->setValueNotifyingHost (1.0f);
+        }
     }
 }
 

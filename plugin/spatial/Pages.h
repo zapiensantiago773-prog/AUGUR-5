@@ -122,10 +122,8 @@ public:
 private:
     float raw (const char* paramId) const;
     std::vector<float> inputs() const; // what the picture depends on: it repaints when one changes
+    float trackedValue() const;        // what the phaser, flanger and compressor scenes keep a history of
     void header (juce::Graphics&, juce::Rectangle<float> r, const juce::String& left, const juce::String& right) const;
-    void curve (juce::Graphics&, juce::Rectangle<float> plot, const std::function<float (float)>& f, juce::Colour c, float lo, float hi,
-                bool fill) const;
-    void freqAxis (juce::Graphics&, juce::Rectangle<float> plot) const;
 
     APVTS& state;
     FxLive& live;
@@ -133,7 +131,11 @@ private:
     std::vector<float> shownInputs;
     double clock = 0.0;
     float gainReduction = 0.0f;
-    PixelCache body; // the screen and its grid
+    // The recent past of the sweep, the delay or the gain reduction, newest first (one per frame while it runs).
+    static constexpr int historySize = 44;
+    std::array<float, historySize> history {};
+    int historyFilled = 0;
+    PixelCache body; // the screen and its floor
 };
 
 //==============================================================================
