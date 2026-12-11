@@ -3,6 +3,7 @@
 // clipping, so the factory library can be checked after every change.
 
 #include "LegacyEffects.h"
+#include "InstrumentAudit.h"
 #include "PackAnalysis.h"
 #include "Engine/SynthParams.h"
 #include "Parameters.h"
@@ -2404,6 +2405,8 @@ int main (int argc, char** argv)
         return stereoReport (juce::String::fromUTF8 (argv[2]));
     if (argc >= 3 && std::strcmp (argv[1], "--logo") == 0)
         return exportLogo (juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[2])));
+    if (argc >= 2 && std::strcmp (argv[1], "--audit-instrument") == 0)
+        return instrumentAudit (argc >= 3 ? juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[2])) : juce::File());
     if (argc >= 2 && std::strcmp (argv[1], "--augury-flights") == 0)
         return auguryFlights (argc >= 3 ? juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[2])) : juce::File());
     if (argc >= 2 && std::strcmp (argv[1], "--check-augury") == 0)

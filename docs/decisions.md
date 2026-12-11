@@ -1201,3 +1201,56 @@ Pedido del usuario: "la pantalla del augury, ¿se podría mejorar?", en la líne
   - `--check-augury-gui` y `--check-layout`: 0 problemas.
   - `--snapshot out.png <tema> 1 5 demo`: AUGURY con cuatro sonidos y el ave entre ellos.
   - La captura está en `docs/spatial/white_augury.png`.
+
+## D-069 · Versión 1.8.0 (2026-12-11)
+El usuario aprobó el siguiente paso ("perfecto, ahora sigue con lo siguiente"): fusionar la rama `gui-spatial` en `main` y publicar 1.8.0.
+- **Contenido:** D-064 a D-068 (la interfaz nueva, el horizonte con las notas, el vuelo continuo de AUGURY y las pantallas en 3D de los efectos y de AUGURY).
+- **Notas de la versión:** `docs/release_notes_1.8.0.md`.
+- **Guía rápida del instalador** (`installer/win/guide.html`) al día: temas en lugar de skins, REDUCE MOTION, SHOW PARAMETER IDS en SETTINGS, tamaños de 75 a 200 %, las pantallas 3D, el campo de AUGURY y el horizonte.
+- **Compatibilidad:** parámetros, presets y packs sin cambios. El sonido solo cambia a mitad de un vuelo de AUGURY entre sonidos distintos (D-066).
+
+## D-070 · Auditoría del instrumento: perillas, osciladores y fase (2026-12-11)
+Pedido del usuario: "revisa que todo funcione bien en AUGUR, si los osciladores funcionan bien, cada perilla, que no haya fase, etc.".
+- **Medición:** `augur_preset_audit --audit-instrument [reporte]` usa el plugin real a 48 kHz y bloques de 256. Cada toma empieza igual: voces nuevas, la rueda de pitch al centro, sin presión, la rueda de modulación y el pedal en reposo.
+- **1. Cada perilla:**
+  - **Método:** se mueven los 221 parámetros (MORPH X / Y los prueban las comprobaciones de AUGURY) desde el sonido Init, cada uno con lo que necesita para actuar. Por ejemplo:
+    - su efecto encendido;
+    - la onda de pulso para PULSE WIDTH, PW A y PW B de POLY-MOD y WHEEL-MOD;
+    - el tipo SHIMMER para SHIMMER y PITCH;
+    - SUSTAIN para el RELEASE de la envolvente de modulación;
+    - una velocidad de LFO o un tiempo de delay distintos de la división del tempo, para los SYNC;
+    - una segunda nota para GLIDE, LEGATO y RETRIG;
+    - la rueda de pitch para BEND UP / DOWN;
+    - presión para AFTERTOUCH;
+    - ocho voces para los trims;
+    - el render offline para OFFLINE QUALITY.
+  - **Qué se mide:** cada valor tiene que cambiar el espectro, el nivel, el nivel en el tiempo, el ancho estéreo o el balance. Dos tomas iguales difieren en 0.0000 dB.
+  - **Resultado:** 0 parámetros muertos y nada no finito.
+    - Cambian poco (menos de 0.5 dB, como se espera): los trims de una sola voz entre ocho y OFFLINE QUALITY (solo el sobremuestreo).
+    - Pasan de 0 dBFS con un acorde: LEVEL, DRIVE OUTPUT y COMP MAKE-UP al máximo, ganancias que pone quien toca.
+- **2. Osciladores:**
+  - **Afinación** con VOICE DETUNE en 0: OSC A y OSC B a ±1.1 cents de C2 a C7, y +2.6 cents en C1 (la resolución del DAC del Prophet es de 0.78 cents).
+  - **VOICE DETUNE** en 0.3, su valor de fábrica, separa a propósito los osciladores de cada voz: +3.3 / −1.0 cents en la primera voz. Es el batido del Prophet, no un error.
+  - **Armónicos contra las formas ideales:**
+    - sierra: H2 a H5 entre 0.4 y 0.6 dB por debajo de 1/n;
+    - pulso 50 %: impares exactos, pares a −39 dB;
+    - pulso 25 %: H2 −2.9 dB (ideal −3.0), H4 a −38 dB;
+    - triángulo: H3 −21.5 dB (ideal −19.1), pares a −64 dB o menos.
+  - **Intervalos** a ±0.5 cents: octava ±1, +7 y −12 semitonos, FINE ±50 y MASTER TUNE +100.
+  - **SYNC** devuelve el período de OSC B: +60 dB en la frecuencia de la nota.
+  - **LO FREQ** saca a OSC B del audio: −65 dB en la nota.
+  - **KBD apagado:** OSC B queda fijo en 260.7 Hz.
+  - **A + B a la misma altura:** +4.4 dB sobre A sola; nunca se cancelan.
+  - **El ruido** cubre de 50 Hz a 13 kHz.
+  - **El filtro autooscilando** sigue el teclado a 1195 cents por octava.
+- **3. Fase**, en los 170 sonidos de fábrica con un acorde:
+  - L/R en oposición: ninguno.
+  - Peor pérdida al sumar a mono: 2.4 dB (Phaser Wind).
+  - Peor pérdida del grave (debajo de 150 Hz) en mono: 2.39 dB, dentro de los 3 dB de la ley de paneo, el criterio de D-057.
+  - La correlación del grave baja hasta 0.36 en algunos pads porque sus voces están paneadas en fase (cada voz POLY es una fuente mono). Eso no cancela nada en mono.
+- **Correcciones de la medición, no del instrumento:**
+  - Una primera corrida dio −197 cents de afinación: el BEND DOWN de una toma anterior seguía aplicado. Ahora cada toma recentra los controles.
+  - Siete perillas "muertas" eran contextos que faltaban (ver arriba).
+  - "A + B" pedía +1.5 dB cuando dos sierras en fase opuesta suman 0 dB.
+  - "Grave fuera de fase" usaba la correlación en lugar de la pérdida en mono.
+- **Sin cambios en el instrumento:** no apareció ningún defecto.

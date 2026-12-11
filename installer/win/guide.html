@@ -56,7 +56,9 @@
           circuito del oscilador, calidad, POLY / DUO y pitch bend (<b>BEND UP</b> y <b>BEND DOWN</b>, cada uno de 0 a 24 semitonos);
           calibración de cada voz.</td></tr>
       <tr><td><b>FX</b></td><td>FUZZ y un rack de 8 efectos: DRIVE, CHORUS, PHASER, FLANGER, DELAY, TAPE ECHO, REVERB y BUS COMP.
-          Arrastra los módulos para cambiar el orden.</td></tr>
+          Arrastra los módulos para cambiar el orden. Cada efecto tiene su pantalla en 3D, que se mueve mientras está encendido:
+          la saturación del DRIVE, las líneas del CHORUS, los barridos del PHASER y el FLANGER, las repeticiones del DELAY,
+          la cinta del TAPE ECHO, la caída de la REVERB y la compresión del BUS COMP.</td></tr>
       <tr><td><b>AUGURY</b></td><td>Morph entre cuatro sonidos y el oráculo OMEN (abajo).</td></tr>
     </table>
   </section>
@@ -76,9 +78,12 @@
 
   <section>
     <h2>AUGURY: morph y OMEN</h2>
-    <p>Guarda un sonido en cada esquina con <b>CAPTURE</b> (A arriba a la izquierda, B arriba a la derecha, C abajo a la izquierda,
-       D abajo a la derecha). Después arrastra el ave sobre el campo: AUGUR-5 mezcla los cuatro sonidos según la posición.
-       Cada esquina reproduce su sonido; los controles de selección (formas de onda, modos) siguen a la esquina más cercana.
+    <p>Guarda un sonido en cada esquina con <b>CAPTURE</b> (A al fondo a la izquierda, B al fondo a la derecha, C adelante a la
+       izquierda, D adelante a la derecha). Después arrastra el ave sobre el campo: AUGUR-5 mezcla los cuatro sonidos según la
+       posición. Cada esquina levanta un faro tan alto como su peso en la mezcla, y un hilo de luz la une al ave.
+       Cada esquina reproduce su sonido. El vuelo es continuo: un efecto que solo usa una esquina entra o sale desvaneciéndose con
+       sus propios ajustes, y donde dos esquinas difieren en una forma de onda, una afinación o un tipo, esa parte baja un instante
+       justo en el cambio, sin saltos ni clics.
        VOICES, UNISON, POLY/DUO y el arpegiador no se mueven al volar (las notas que tocas siguen sonando): quedan como estaban.
        Un arrastre completo se deshace con un solo <b>UNDO</b>.
        La posición del ave son dos parámetros, <b>Morph X</b> y <b>Morph Y</b>: automatízalos en tu DAW o asígnalos a un
@@ -109,12 +114,17 @@
           al medio y un acorde se abre a los dos lados por igual, toque la voz que toque. <b>BY VOICE</b>, bajo PAN, vuelve
           al paneo clásico: cada voz tiene un lugar fijo, así que las notas sueltas saltan de un lado a otro. Los proyectos
           guardados con versiones anteriores abren con BY VOICE y suenan como antes.</li>
-      <li>En el engrane ⚙ eliges el tamaño de la ventana (60–125 %) o <i>Fit to screen</i>, la calidad (ECO / GREAT / DIVINE) y el
-          render offline en DIVINE, y el circuito del oscilador: <b>REV 3 · CEM3340</b> o <b>REV 1 · SSM2030</b>.</li>
-      <li><b>SKIN</b> (en el engrane ⚙) cambia el aspecto del panel: <b>LIGHT</b> (el original, blanco), <b>NEON</b> (vidrio
-          nocturno con tubos de luz ámbar, turquesa y rojo) o <b>IMPERIAL</b> (laca púrpura de Tiro con filetes de oro y teclado de
-          marfil). Todas las ventanas abiertas cambian a la vez y la elección se recuerda.</li>
-      <li><b>SHOW PARAMETER IDS</b> muestra el nombre de cada parámetro para automatizar desde el DAW.</li>
+      <li>En el engrane ⚙ (SETTINGS) eliges el tamaño de la ventana (75–200 %) o <i>FIT TO THE SCREEN</i>, la calidad
+          (ECO / GREAT / DIVINE) y el render offline en DIVINE, y el circuito del oscilador: <b>REV 3 · CEM3340</b> o
+          <b>REV 1 · SSM2030</b>.</li>
+      <li><b>Temas</b> (SETTINGS › DISPLAY, o abajo a la derecha): <b>WHITE</b> (cerámica blanca a la luz del día), <b>DARK</b>
+          (grafito y un mar nocturno) o <b>NEON</b> (vidrio negro con tubos de luz y un atardecer neón). Todas las ventanas abiertas
+          cambian a la vez y la elección se recuerda. <b>REDUCE MOTION</b> calma las animaciones (las pantallas de los efectos y el
+          ave quedan quietas).</li>
+      <li><b>SHOW PARAMETER IDS</b> (SETTINGS › DISPLAY) pone sobre cada control el nombre con el que el DAW lo conoce, para
+          automatizarlo o asignarlo a un control MIDI.</li>
+      <li>El <b>horizonte</b> de la tira inferior muestra el espectro de lo que suena, en vivo: cada nota levanta el mar sobre su
+          frecuencia, en el eje de Hz.</li>
       <li><b>UNDO</b> y <b>REDO</b> están en la cabecera, junto a las pestañas.</li>
     </ul>
   </section>
