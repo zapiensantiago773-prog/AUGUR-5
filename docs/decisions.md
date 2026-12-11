@@ -1016,3 +1016,188 @@ Pedido del usuario: "que no se trabe en Ableton". La interfaz de Ableton corre e
 - **Mismo aspecto:** capturas de todas las pestañas (`--snapshot`) contra las de antes: 0 píxeles distintos fuera del horizonte. En el horizonte, máximo 16/255 en 85 píxeles (cintas en vez de trazos). La captura vieja del navegador de presets tenía dos fallos de dibujo detrás del panel (una perilla sin aguja, un borde naranja en AMPLIFIER); la nueva no.
 - **Audio, sin cambios:** `--cpu-presets [segundos]` toca cada preset de fábrica con un acorde de 5 notas y da el CPU y el bloque más lento. Motor: ECO 5.3 %, GREAT 10.7 %. Presets con efectos del rack: mediana 12–14 % de un núcleo, el más pesado 27–31 %. Algún bloque aislado pasa del 100 % de su duración, pero en tres pasadas nunca el mismo preset (Afterglow, Nightfall, Unison Monster y Warehouse en la primera; ninguno en la segunda; Fuzz Rave Stab en la tercera): son interrupciones del sistema sobre un hilo de prueba de prioridad normal, no un camino del código.
 - **Comprobaciones:** 103 tests, `--check-skins`, `--check-augury`, `--check-augury-gui`, `--check-preset-clicks`, `--check-migration` y pluginval estricto.
+
+## D-064 · AUGUR-5 SPATIAL: vista previa de la interfaz nueva (2026-12-10)
+Pedido del usuario: una interfaz nueva, con todas las pestañas revisadas, alineadas y sin nada encimado, en tres temas (WHITE, DARK y NEON). Se entrega como un plugin aparte para probarla sin tocar el AUGUR-5 clásico.
+- **Plugin aparte:** "AUGUR-5 SPATIAL", códigos `Tnlb` / `Au5s`, bundle `com.tonallab.augur5spatial`. Usa el mismo procesador, los mismos parámetros y los mismos presets que AUGUR-5. El clásico (`Au53`) conserva su editor. Lo único compartido que cambió fue en S1: el motor informa la nota de cada voz para los visores, con su test. El sonido no cambia.
+- **Etapas:** S1 cabecera, tira inferior, horizonte con el FFT real de la salida y la página MAIN (1cbb1df). S2 MOD, ARP y VOICE (e8cd189). S3 FX, AUGURY y los paneles PRESETS y SETTINGS (d0399c5). S4 carga, validación y documentación.
+- **Temas:** el tema y "reduce motion" se guardan en `TONAL LAB/AUGUR-5/spatial.xml`, en la carpeta de datos de la aplicación del usuario. Son preferencias del equipo, no del preset: todas las instancias abren con el último tema elegido.
+- **Disposición:** `augur_spatial_check --check-layout` revisa texto sobre texto, texto sobre controles, texto recortado o apretado y márgenes contra el borde de cada sección. Cubre cada pestaña, los 9 editores de FX y los dos paneles, en los 3 temas: 48 combinaciones, 0 problemas.
+- **Costo por cuadro** (ventana real, 125 % de pantalla × 120 % de ventana = 1.5x físico, Direct2D, bloque estable de 150 cuadros). Presupuesto: menos de 2 ms.
+
+| Pestaña | Media | Peor |
+|---|---|---|
+| MAIN | 1.54 ms | 2.65 ms |
+| MOD | 1.00 ms | 3.05 ms |
+| ARP | 1.48 ms | 2.57 ms |
+| VOICE | 1.42 ms | 2.11 ms |
+| FX | 1.37 ms | 2.38 ms |
+| AUGURY | 1.10 ms | 3.22 ms |
+
+  - El primer bloque al abrir la ventana tarda de 190 a 480 ms en su peor cuadro: es el primer dibujo del fondo en caché, una sola vez.
+- **Carga en el hilo de mensajes** (el de la interfaz del host, Ableton Live incluido). Medición nueva: `augur_spatial_check --ui-load <segundos> <escala, 0 = como abre> <pestaña> <instancias> [idle]` abre N instancias con su editor en ventanas reales. Un hilo de audio en tiempo real toca un acorde de 5 notas en cada instancia, una tras otra, como el hilo de audio de un host. Ventana al tamaño con el que abre (75 % × 125 %), pestaña MAIN, % de un núcleo:
+
+| Caso | Hilo de mensajes | Proceso sin el audio |
+|---|---|---|
+| Clásico, 1 instancia, en reposo | 6.1 % | 10.0 % |
+| SPATIAL, 1 instancia, en reposo | 3.9 % | 8.2 % |
+| SPATIAL, 4 instancias, en reposo | 15.2 % | 38.7 % |
+| SPATIAL, 8 instancias, en reposo | 24.4 % | 70.5 % |
+| Clásico, 1 instancia, tocando | 15.8 % | 35.5 % |
+| SPATIAL, 1 instancia, tocando | 14.0–16.8 % | 26.4–28.5 % |
+| SPATIAL, 4 instancias, tocando | 42.5 % | 93.8 % |
+| SPATIAL, 8 instancias, tocando | 67.5 % | 164 % |
+
+  - El costo crece con cada editor **abierto**. Un editor cerrado no dibuja nada. Con 8 instancias tocando, el único hilo de audio de la prueba llega al 99 %: es el motor (unos 19–27 % por instancia con el preset de arranque), no la interfaz.
+- **Cambio en S4:** tras 2 s de silencio, el horizonte dibuja 15 cuadros por segundo en vez de 30, la misma regla que D-063 aplicó al clásico. La tierra avanza a la misma velocidad, en pasos más grandes. El primer sonido devuelve los 30 cuadros en el cuadro siguiente. En reposo, con 1 instancia, el hilo de mensajes pasa de 9.0 % a 3.9 %, y el proceso de 18.9 % a 8.2 %.
+- **Capturas:** `docs/spatial/`. Son 6 capturas al 100 %:
+  - MAIN en WHITE y en NEON;
+  - MOD en DARK con el arpegiador y la matriz activos;
+  - FX en NEON con TAPE ECHO;
+  - AUGURY en WHITE;
+  - PRESETS en DARK.
+- **Comprobaciones:**
+  - 105 tests en verde.
+  - pluginval estricto (nivel 10) en verde con AUGUR-5 SPATIAL.
+  - `--check-layout`: 0 problemas.
+- **Pendiente:** la prueba del usuario en Ableton Live. La fusión con `main` espera su aprobación.
+
+## D-065 · AUGUR-5 con la interfaz nueva; el horizonte muestra las notas (2026-12-10)
+Pedido del usuario: "termina todo el sinte como lo teníamos en su última versión pero con el nuevo GUI hasta terminar y que quede funcional todo". Durante el trabajo pidió algo más: el horizonte no se movía con los Hz de las notas.
+- **Un solo plugin:**
+  - AUGUR-5 (`Tnlb` / `Au53`, `com.tonallab.augur5`; los códigos no cambian) abre ahora la interfaz de D-064.
+  - El plugin de vista previa AUGUR-5 SPATIAL (`Au5s`) se retira: nunca salió en una versión.
+  - El editor anterior (`plugin/PluginEditor.*` y `plugin/gui/`) se borra y queda en el historial de git.
+  - Procesador, parámetros, presets y sesiones no cambian: un proyecto o un preset de 1.7 abre igual.
+- **Paridad con el editor anterior:** los dos usaban los mismos 190 parámetros fijos, más los dinámicos (`mm*`, `trim*`, `morph_*`). En funciones solo faltaba SHOW PARAMETER IDS, que se agrega en SETTINGS › DISPLAY, junto a REDUCE MOTION. Pone sobre cada control visible una etiqueta con su ID, para automatización y mapeo MIDI. Arranca apagado, como antes.
+- **Temas:**
+  - La interfaz nueva tiene WHITE, DARK y NEON; LIGHT e IMPERIAL no pasan.
+  - Mientras el usuario no elija un tema, se hereda el skin de 1.7 (`settings.xml`): LIGHT abre WHITE, NEON abre NEON, IMPERIAL abre DARK.
+  - La elección nueva se guarda en `spatial.xml`, en la misma carpeta.
+- **Cada control probado como lo usa una persona** (`augur_spatial_check --check-controls`). La prueba recorre las 6 pestañas, los 9 editores de FX y SETTINGS, y usa cada control con el mouse:
+  - perillas, barras y faders: arrastrar y doble clic;
+  - grupos: elegir otra opción;
+  - listas: elegir un ítem (`menuPickForTools`);
+  - teclas y el contador de voces: un clic.
+
+  Comprueba cuatro cosas:
+  - que el parámetro se mueve en la dirección correcta;
+  - que el host recibe un solo gesto completo (begin / end);
+  - que el doble clic vuelve al valor por defecto;
+  - que perillas y grupos siguen un cambio hecho desde el host.
+
+  Resultado: 328 controles, 0 fallos. Cubre 221 de los 223 parámetros; MORPH X / Y los mueve el campo AUGURY, que se prueba aparte. Para encontrarlos, cada control lleva el ID de su parámetro como `componentID`, que también sirve para las etiquetas de SHOW PARAMETER IDS.
+- **Comprobaciones de antes, pasadas a la interfaz nueva** (en `augur_preset_audit`, con los mismos nombres):
+  - `--check-augury-gui`: teclas y mouse sobre el campo, vuelo A → D, UNDO / REDO, acorde sostenido en vuelo, RECALL, OMEN, CLEAR, escena de un preset.
+  - `--check-skins` (alias `--check-themes`): dos ventanas abiertas y los temas pulsados en SETTINGS. Ambas ventanas se repintan, conservan su pestaña y el panel abierto, la elección se recuerda y, al volver a WHITE, cambian 0 píxeles fuera de lo animado.
+  - `--snapshot`, `--paint-bench` y `--ui-load`, ahora sobre la interfaz nueva.
+  - `--logo` dibuja con la interfaz nueva.
+- **El horizonte y las notas:**
+  - **Medición:** `augur_spatial_check --horizon-probe [carpeta]` toca notas sueltas y un acorde por el procesador real. Da las 64 bandas del horizonte y guarda una imagen de cada caso.
+  - **Diagnóstico:** el análisis seguía bien las notas (55 Hz en la banda 6, 880 Hz en la 34). El dibujo no:
+    - Lo recién oído nacía en el horizonte lejano, donde la perspectiva lo deja en 1 o 2 píxeles, y tardaba 1.8 s en llegar al frente.
+    - El sonido agrandaba las olas casi por igual en todo el ancho, porque una sierra llena todas las bandas por encima de su nota. Las notas no se distinguían.
+  - **Cambio:**
+    - El espectro en vivo va al frente, sobre el eje de Hz, y cada momento se aleja hacia el horizonte. Lo que suena se ve al instante y a tamaño completo.
+    - Contraste por banda `v² (1.6 − 0.6 v)`, para que la fundamental y los parciales fuertes sobresalgan del cuerpo del sonido.
+    - Cresta propia del sonido de 0.22 a 0.42 (unidades del mundo) y oleaje de 1 + 2.2 s a 1 + 1.4 s.
+  - **Resultado:** 220 Hz levanta su cresta junto a la marca "200" y su armónico cerca de "500"; 880 Hz junto a "1k".
+- **Carga en el hilo de mensajes** (`augur_preset_audit --ui-load 8 0 <modo> 0`, ventana al tamaño con el que abre, % de un núcleo, hilo de mensajes / proceso sin el audio):
+
+| Caso | Editor anterior | Interfaz nueva |
+|---|---|---|
+| En reposo | 6.1 % / 10.0 % (mismo día) | 6.2 % / 13.5 % |
+| Tocando un acorde | 15.8 % / 35.5 % (mismo día) | 14.5 % / 27.9 % |
+| Tocando + automatización de 4 parámetros | 15–16 % / 36–37 % (D-063) | 21.7 % / 43.2 % |
+
+  - Con automatización cuesta más: cada perilla automatizada redibuja su anillo de LEDs con brillo en cada cuadro. Queda anotado como mejora posible.
+- **Comprobaciones:**
+  - 105 tests.
+  - pluginval estricto (nivel 10) en verde con AUGUR-5.vst3, editor incluido.
+  - `--check-layout`: 0 problemas en 48 combinaciones.
+  - `--check-controls`: 0 fallos.
+  - `--check-augury-gui`, `--check-skins`, `--check-augury`, `--check-migration` y `--check-preset-clicks` (0 clics).
+
+## D-066 · AUGURY: vuelo continuo entre sonidos (2026-12-10)
+Pedido del usuario: "en el augury había notado una distorsión medio fea de los sonidos cuando pasa de un preset a otro, ¿hay forma de darle continuidad?".
+- **Medición:** `augur_preset_audit --augury-flights [carpeta]` recorre 8 vuelos entre sonidos de fábrica de familias distintas, como los vuela una persona:
+  - acorde sostenido;
+  - 1 s en A, 3 s de vuelo a B moviendo el ave cada 16 ms, 1 s en B.
+
+  En cada vuelo reporta:
+  - clics, con el detector de `--check-preset-clicks`;
+  - los interruptores y elecciones que cambian en cada momento;
+  - los 10 ms más fuertes y los 20 ms más débiles, contra las esquinas.
+
+  Guarda un WAV de cada vuelo. El código de salida cuenta los clics y los vuelos más de 4 dB por encima de sus esquinas.
+- **Causas encontradas:**
+  - **Ajustes de un módulo apagado:** un efecto apagado en B aportaba igual sus ajustes guardados a la mezcla mientras seguía prendido por A. Melancholia Fuzz Pad → Vintage Keys: el FUZZ de A recibía SUSTAIN y VOLUME de las teclas, y el nivel saltaba de −26 a −14 dB a mitad del vuelo (+6.6 dB sobre las esquinas). Esa era la distorsión.
+  - **Todos los interruptores a la vez:** formas de onda, semitonos, modelo de filtro, efectos on/off y tipo de reverb cambiaban juntos en x = 0.5. En un vuelo eso dio un clic (9.7x).
+- **Cambio** (`AuguryModel::blendInto`, la misma mezcla para la GUI, el espejo y el hilo de audio):
+  - **Módulos:** los 7 efectos del rack, FUZZ, el delay anterior y POLY-MOD, mientras están encendidos; cada oscilador mientras se oye o modula (anillo, FM, sincronía, fuente de POLY-MOD); el sub mientras se oye; cada ranura de la matriz con cantidad distinta de cero.
+  - **De dónde salen los ajustes:** un módulo toma sus ajustes solo de las esquinas donde actúa.
+  - **Cómo se desvanece:** su nivel (MIX, nivel del mixer, cantidad de la ranura) se suma solo desde esas esquinas. Así un efecto entra o sale desvaneciéndose con sus propios ajustes. Su interruptor queda encendido mientras alguna esquina con peso lo use.
+  - **Dos esquinas que lo usan distinto:** si discrepan en un interruptor o una elección del módulo (onda, octava, semitono, tipo, modo, fuente o destino), el nivel pasa por cero justo donde cambia, en una curva suave sobre el 8 % del camino a cada lado.
+  - **Osciladores escalonados:** el oscilador A cambia al 40 % del camino y el B al 60 %, para que siempre suene uno.
+  - **Esquinas exactas:** en cada esquina el sonido es exactamente el suyo, como antes (`--check-augury`, `--check-augury-gui`).
+- **Resultados** (8 vuelos):
+
+| | Antes | Ahora |
+|---|---|---|
+| Clics en vuelo | 1 (9.7x, en el cambio) | 0 |
+| Lo más fuerte del vuelo contra las esquinas | hasta +6.6 dB | hasta +3.3 dB |
+| Salto de nivel en el cambio (Melancholia → Vintage Keys) | −26 → −14 dB en un instante | −23 → −19 → −17 dB, gradual |
+| Lo más débil del vuelo contra las esquinas | −4.2 a +0.4 dB | −9.7 a +5.0 dB |
+
+  - El peor bache, −9.7 dB durante unos 0.2 s, está en Sync Lead → Fat Bass: el oscilador A, que casi solo forma ese sonido, pasa por cero al 40 % para cambiar su sincronía y su afinación sin un salto.
+  - Sin cambio: el modelo de filtro, las ondas de los LFO, ARP y LEGATO siguen cambiando en x = 0.5 sin desvanecerse. No tienen un nivel que bajar y no dieron clics.
+- **Tiempo real:** la mezcla usa solo memoria fija (`maxModules` = 24); los módulos se arman una vez, en el constructor.
+
+## D-067 · Las pantallas de los efectos, en 3D (2026-12-11)
+Pedido del usuario: las pantallas de los efectos (Hz, etc.) más llamativas y futuristas, que se vean en 3D, como el horizonte pero de acuerdo con cada efecto, para que no sean tan planas ni simples.
+- **Una cámara para todas** (`FxScreens.cpp`, `Camera`):
+  - mira sobre el piso de la pantalla hacia un horizonte; x va a lo ancho, z hacia el fondo, y hacia arriba;
+  - las líneas se afinan y se desvanecen con la distancia;
+  - las filas se dibujan del fondo al frente, y el área bajo cada una, rellena con el vidrio de la pantalla, oculta lo que queda detrás;
+  - el piso es una grilla luminosa con un resplandor del color del efecto en el horizonte, y queda en caché.
+- **Una escena por efecto:**
+  - **DRIVE:** la misma forma de onda por la curva del modelo, de un nivel suave al fondo a la saturación completa al frente.
+  - **CHORUS:** cada línea BBD es una hélice que gira con su LFO; las muestras ("baldes") viajan hacia la salida, al frente.
+  - **PHASER y FLANGER:** la respuesta en Hz de cada momento del barrido; el presente al frente y el pasado alejándose. Se ve el movimiento de los notches.
+  - **DELAY:** las repeticiones son columnas de luz en un corredor diagonal, con alturas en dB para que se lea toda la serie. Un pulso recorre el corredor al ritmo del eco.
+  - **TAPE ECHO:** el loop de cinta en perspectiva, con el óxido girando, los cabezales encendidos según el MODE y el resorte como una bobina que vibra al sonar.
+  - **REVERB:** el relieve de la caída, con la frecuencia a lo ancho y el tiempo hacia el frente: el golpe al fondo y la cola acercándose. Los agudos caen antes con DAMPING y los graves bajan bajo LOW CUT. Una barrida de luz recorre el tiempo.
+  - **BUS COMP:** la reducción de ganancia de los últimos momentos como columnas en diagonal, el presente al frente, con su escala en dB.
+  - **FUZZ:** cuatro paneles de vidrio en profundidad (entrada, etapa 1, etapa 2, tono), cada uno con su nombre en la parte que queda a la vista.
+- **Movimiento:**
+  - cada escena se mueve mientras su efecto está encendido;
+  - apagado o con REDUCE MOTION, queda quieta y se repinta solo cuando cambia un parámetro;
+  - las escenas de PHASER, FLANGER y BUS COMP guardan los últimos 44 cuadros de su valor en vivo.
+- **Costo** (ventana real, 1.5x físico, cada escena moviéndose; medición solo con `AUGUR_SPATIAL_FX=<n>`, que abre esa escena con su efecto encendido): de 0.96 a 1.95 ms por cuadro de media, dentro del presupuesto de 2 ms. PHASER y FLANGER pasaron de 22 a 18 filas tras medir 2.07 ms. `augur_spatial_check --bench-fx` mide cada escena fuera de ventana; su imagen nativa nueva por cuadro exagera el costo (5–10 ms), así que manda la ventana real.
+- **Comprobaciones:**
+  - `--check-layout`: 0 problemas, con los 9 editores en los 3 temas.
+  - Capturas: `docs/spatial/fx_scenes_neon.png` (las 9 escenas, encendidas) y `docs/spatial/neon_fx_echo.png`.
+  - `--snapshot ... fx<n> fxon` toma la captura con el efecto encendido.
+
+## D-068 · AUGURY: el campo MORPH en 3D (2026-12-11)
+Pedido del usuario: "la pantalla del augury, ¿se podría mejorar?", en la línea de D-067.
+- **El campo es un terreno en perspectiva suave:**
+  - A y B quedan al fondo, C y D al frente; el borde lejano mide 1 / 1.35 del cercano;
+  - la grilla luminosa se desvanece hacia el fondo, sobre ella se apoyan los dos círculos del templum, y un cielo nocturno con estrellas brilla más allá del terreno;
+  - todo eso es fijo y queda en caché.
+- **La mezcla, a la vista:**
+  - cada esquina con sonido levanta un faro de su color, tan alto como su peso en la mezcla, con un charco de luz al pie;
+  - del ave salen hilos de luz a cada esquina, más gruesos y brillantes cuanto más pesa;
+  - el ave proyecta sombra y emite un anillo al posarse;
+  - los nombres van al costado de las esquinas lejanas, fuera del terreno, y debajo de las cercanas.
+- **Mano exacta:** el ave va al punto del terreno bajo el cursor (la inversa de la proyección).
+  - `MorphField::pointFor` dice dónde se ve cada punto, y `--check-augury-gui` apunta con él.
+  - Pasa entero: las esquinas son exactamente su sonido y el centro es el promedio del corte.
+- **Costo** (ventana real, 1.5x físico, el ave volando en círculo; medición solo con `AUGUR_SPATIAL_FLY=1`):
+  - con los faros y los hilos pintados con degradados, 2.6 ms por cuadro;
+  - el campo plano anterior, en el mismo vuelo, costaba 1.30 ms;
+  - la causa: crear el pincel de cada degradado en cada cuadro. Con colores sólidos quedó en 1.31 ms, igual que antes.
+- **Comprobaciones:**
+  - `--check-augury-gui` y `--check-layout`: 0 problemas.
+  - `--snapshot out.png <tema> 1 5 demo`: AUGURY con cuatro sonidos y el ave entre ellos.
+  - La captura está en `docs/spatial/white_augury.png`.

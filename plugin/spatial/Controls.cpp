@@ -1,0 +1,1254 @@
+#include "Controls.h"
+
+#include <cmath>
+
+namespace augur5::spatial
+{
+
+namespace
+{
+constexpr float deg (float d) { return d * juce::MathConstants<float>::pi / 180.0f; }
+
+juce::Path iconPath (Key::Icon icon)
+{
+    switch (icon)
+    {
+        case Key::Icon::saw: return juce::Drawable::parseSVGPath ("M2 12 L12 2 L12 12 L22 2");
+        case Key::Icon::pulse: return juce::Drawable::parseSVGPath ("M2 12 L2 2 L10 2 L10 12 L16 12 L16 2 L22 2");
+        case Key::Icon::triangle: return juce::Drawable::parseSVGPath ("M2 12 L7 2 L12 12 L17 2 L22 12");
+        case Key::Icon::square: return juce::Drawable::parseSVGPath ("M2 12 L2 2 L12 2 L12 12 L22 12 L22 2");
+        case Key::Icon::sampleHold: return juce::Drawable::parseSVGPath ("M2 10 L6 10 L6 4 L11 4 L11 12 L16 12 L16 6 L22 6");
+        case Key::Icon::sine: return juce::Drawable::parseSVGPath ("M2 7 C4.5 0.5 9.5 0.5 12 7 C14.5 13.5 19.5 13.5 22 7");
+        case Key::Icon::sawDown: return juce::Drawable::parseSVGPath ("M2 2 L12 12 L12 2 L22 12");
+        case Key::Icon::smooth: return juce::Drawable::parseSVGPath ("M2 9 C5 9 6 3 9 3 C12 3 12 12 15.5 12 C19 12 19 6 22 6");
+        case Key::Icon::none: break;
+    }
+    return {};
+}
+
+// The popup menus of choices and of the header, in the theme's colours.
+void showMenu (juce::PopupMenu& menu, juce::Component* target, std::function<void (int)> done)
+{
+    if (menuPickForTools)
+    {
+        done (menuPickForTools (menu));
+        return;
+    }
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), std::move (done));
+}
+} // namespace
+
+//==============================================================================
+// ParamLink
+
+ParamLink::ParamLink (APVTS& state, const juce::String& id) : param (state.getParameter (id)) { jassert (param != nullptr); }
+
+juce::String ParamLink::text() const { return param != nullptr ? param->getCurrentValueAsText() : juce::String(); }
+juce::String ParamLink::name() const { return param != nullptr ? param->getName (64) : juce::String(); }
+
+juce::StringArray ParamLink::choices() const
+{
+    if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (param))
+        return c->choices;
+    juce::StringArray out;
+    if (auto* i = dynamic_cast<juce::AudioParameterInt*> (param))
+        for (int v = i->getRange().getStart(); v <= i->getRange().getEnd(); ++v)
+            out.add (juce::String (v));
+    else if (dynamic_cast<juce::AudioParameterBool*> (param) != nullptr)
+        out.addArray ({ "OFF", "ON" });
+    return out;
+}
+
+int ParamLink::index() const noexcept
+{
+    if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (param))
+        return c->getIndex();
+    if (auto* i = dynamic_cast<juce::AudioParameterInt*> (param))
+        return i->get() - i->getRange().getStart();
+    if (auto* b = dynamic_cast<juce::AudioParameterBool*> (param))
+        return b->get() ? 1 : 0;
+    return juce::roundToInt (value());
+}
+
+int ParamLink::numSteps() const noexcept
+{
+    if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (param))
+        return c->choices.size();
+    if (auto* i = dynamic_cast<juce::AudioParameterInt*> (param))
+        return i->getRange().getLength() + 1;
+    if (dynamic_cast<juce::AudioParameterBool*> (param) != nullptr)
+        return 2;
+    return 0;
+}
+
+void ParamLink::begin()
+{
+    if (param != nullptr && ! inGesture)
+    {
+        param->beginChangeGesture();
+        inGesture = true;
+    }
+}
+
+void ParamLink::set (float normalised)
+{
+    if (param != nullptr)
+        param->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, normalised));
+}
+
+void ParamLink::end()
+{
+    if (param != nullptr && inGesture)
+    {
+        param->endChangeGesture();
+        inGesture = false;
+    }
+}
+
+void ParamLink::setOnce (float normalised)
+{
+    begin();
+    set (normalised);
+    end();
+}
+
+void ParamLink::setIndex (int step)
+{
+    if (param == nullptr)
+        return;
+    step = juce::jlimit (0, juce::jmax (0, numSteps() - 1), step);
+    float v = static_cast<float> (step);
+    if (auto* i = dynamic_cast<juce::AudioParameterInt*> (param))
+        v += static_cast<float> (i->getRange().getStart());
+    setOnce (param->convertTo0to1 (v));
+}
+
+//==============================================================================
+// LedKnob
+
+LedKnob::LedKnob (APVTS& state, const juce::String& paramId, const juce::String& n, int diameter, juce::Colour c, bool bi, float labelWidth)
+    : link (state, paramId), name (n), d (diameter), role (Accent::of (c)), bipolar (bi),
+      labelW (labelWidth > 0.0f ? labelWidth : static_cast<float> (diameter) + 40.0f)
+{
+    setComponentID (paramId);
+    shown.snap (link.normalised());
+    setTooltip (link.name());
+    setRepaintsOnMouseActivity (false);
+    setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+}
+
+void LedKnob::place (int cx, int cy)
+{
+    const int halfW = juce::jmax (d / 2 + 18, juce::roundToInt (labelW * 0.5f) + 1);
+    setBounds (cx - halfW, cy - d / 2 - 16, halfW * 2, d + 47);
+}
+
+juce::Point<float> LedKnob::centre() const { return { static_cast<float> (getWidth()) * 0.5f, static_cast<float> (d) * 0.5f + 16.0f }; }
+
+bool LedKnob::hitTest (int x, int y)
+{
+    const auto p = juce::Point<float> (static_cast<float> (x), static_cast<float> (y));
+    if (p.getDistanceFrom (centre()) <= static_cast<float> (d) * 0.5f + 10.0f)
+        return true;
+    const juce::Rectangle<float> labelArea ((static_cast<float> (getWidth()) - labelW) * 0.5f, static_cast<float> (d) + 29.0f, labelW, 18.0f);
+    return labelArea.contains (p);
+}
+
+void LedKnob::drawDome (juce::Graphics& g) const
+{
+    const auto& t = theme();
+    const float r = static_cast<float> (d) * 0.5f;
+    const juce::Point<float> c (r + 6.0f, r + 6.0f);
+    // Contact shadow: the dome sits on the panel.
+    g.setColour (t.shadow.withAlpha (juce::jmin (0.9f, 0.08f * t.shadowStrength)));
+    g.fillEllipse (c.x - r, c.y - r + r * 0.24f, r * 2.0f, r * 2.0f);
+    g.setColour (t.shadow.withAlpha (juce::jmin (0.9f, 0.14f * t.shadowStrength)));
+    g.fillEllipse (c.x - r * 0.94f, c.y - r * 0.94f + r * 0.12f, r * 1.88f, r * 1.88f);
+    // Side wall, lit from the top left.
+    juce::ColourGradient body (t.domeHi, c.x - r * 0.35f, c.y - r * 0.55f, t.domeLo, c.x + r * 0.6f, c.y + r * 1.1f, true);
+    body.addColour (0.45, t.domeMid);
+    g.setGradientFill (body);
+    g.fillEllipse (c.x - r, c.y - r, r * 2.0f, r * 2.0f);
+    // Chamfer: light on the upper edge, shade on the lower.
+    g.setGradientFill (juce::ColourGradient (t.domeRim.withAlpha (t.dark ? 0.6f : 1.0f), 0.0f, c.y - r, t.shadow.withAlpha (t.dark ? 0.6f : 0.22f), 0.0f,
+                                             c.y + r, false));
+    g.drawEllipse (c.x - r + 0.75f, c.y - r + 0.75f, r * 2.0f - 1.5f, r * 2.0f - 1.5f, 1.5f);
+    // The machined top: a flatter disc, its edge cut so it catches light at the bottom.
+    const float cr = r * 0.74f;
+    g.setGradientFill (juce::ColourGradient (t.domeHi, 0.0f, c.y - cr, t.domeMid.interpolatedWith (t.domeLo, t.dark ? 0.25f : 0.16f), 0.0f, c.y + cr, false));
+    g.fillEllipse (c.x - cr, c.y - cr, cr * 2.0f, cr * 2.0f);
+    g.setGradientFill (juce::ColourGradient (t.shadow.withAlpha (t.dark ? 0.5f : 0.13f), 0.0f, c.y - cr, t.domeRim.withAlpha (t.dark ? 0.35f : 0.95f), 0.0f,
+                                             c.y + cr, false));
+    g.drawEllipse (c.x - cr, c.y - cr, cr * 2.0f, cr * 2.0f, 1.0f);
+    // Specular highlight.
+    g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (t.dark ? 0.2f : 0.85f), c.x - r * 0.3f, c.y - r * 0.48f,
+                                             juce::Colours::white.withAlpha (0.0f), c.x - r * 0.3f + r * 0.5f, c.y - r * 0.48f, true));
+    g.fillEllipse (c.x - r * 0.78f, c.y - r * 0.82f, r * 0.96f, r * 0.62f);
+}
+
+void LedKnob::paint (juce::Graphics& g)
+{
+    LayoutScope scope (this, "knob " + name);
+    const auto accent = role.get();
+    const auto& t = theme();
+    const auto c = centre();
+    const float r = static_cast<float> (d) * 0.5f;
+    recordShape ({ c.x - r - 8.5f, c.y - r - 8.5f, (r + 8.5f) * 2.0f, (r + 8.5f) * 2.0f });
+
+    // The well around the dome (ambient occlusion).
+    {
+        juce::ColourGradient ao (t.shadow.withAlpha (t.dark ? 0.75f : 0.2f), c.x, c.y, t.shadow.withAlpha (0.0f), c.x + r + 7.0f, c.y, true);
+        ao.addColour (r / (r + 7.0f), t.shadow.withAlpha (t.dark ? 0.75f : 0.2f));
+        g.setGradientFill (ao);
+        g.fillEllipse (c.x - r - 7.0f, c.y - r - 7.0f, (r + 7.0f) * 2.0f, (r + 7.0f) * 2.0f);
+    }
+
+    // LED ring.
+    const int n = d >= 52 ? 27 : (d >= 40 ? 21 : 17);
+    const float R = r + 5.2f;
+    const float segLen = d >= 40 ? 4.0f : 3.2f, segW = d >= 40 ? 2.4f : 2.0f;
+    const float v = shown.value;
+    const float from = bipolar ? 0.5f : 0.0f;
+    const float lo = juce::jmin (from, v), hi = juce::jmax (from, v);
+    const float boost = 1.0f + 0.4f * touch.value;
+    for (int i = 0; i < n; ++i)
+    {
+        const float f = static_cast<float> (i) / static_cast<float> (n - 1);
+        const float a = deg (-135.0f + 270.0f * f);
+        const float dist = juce::jmax (0.0f, lo - f, f - hi) * static_cast<float> (n - 1);
+        const float lit = juce::jlimit (0.0f, 1.0f, 1.0f - dist);
+        const juce::Point<float> pos (c.x + R * std::sin (a), c.y - R * std::cos (a));
+        if (lit > 0.02f)
+            drawGlow (g, pos, segLen * 2.4f, accent, (t.dark ? 0.6f : 0.32f) * lit * boost);
+        juce::Path seg;
+        seg.addRoundedRectangle (-segW * 0.5f, -segLen * 0.5f, segW, segLen, segW * 0.5f);
+        g.setColour (t.ledOff.interpolatedWith (accent, lit));
+        g.fillPath (seg, juce::AffineTransform::rotation (a).translated (pos));
+        if (t.dark && lit > 0.5f)
+        {
+            juce::Path core;
+            core.addRoundedRectangle (-segW * 0.22f, -segLen * 0.3f, segW * 0.44f, segLen * 0.6f, segW * 0.22f);
+            g.setColour (juce::Colours::white.withAlpha (0.45f * lit));
+            g.fillPath (core, juce::AffineTransform::rotation (a).translated (pos));
+        }
+    }
+
+    // The dome (drawn once, then copied).
+    dome.draw (g, { c.x - r - 6.0f, c.y - r - 6.0f }, d + 12, d + 14, [this] (juce::Graphics& cg) { drawDome (cg); });
+    if (hover.value > 0.01f)
+    {
+        g.setColour (accent.withAlpha (0.5f * hover.value));
+        g.drawEllipse (c.x - r - 1.3f, c.y - r - 1.3f, r * 2.0f + 2.6f, r * 2.0f + 2.6f, 1.3f);
+    }
+
+    // The pointer gives light.
+    const float angle = deg (-135.0f + 270.0f * v);
+    const float pw = d >= 40 ? 3.0f : 2.4f;
+    juce::Path glowLine, pointer;
+    glowLine.addRoundedRectangle (-pw * 1.6f, -r * 0.74f, pw * 3.2f, r * 0.52f, pw * 1.6f);
+    pointer.addRoundedRectangle (-pw * 0.5f, -r * 0.7f, pw, r * 0.44f, pw * 0.5f);
+    const auto xf = juce::AffineTransform::rotation (angle).translated (c);
+    g.setColour (accent.withAlpha ((t.dark ? 0.35f : 0.18f) * boost));
+    g.fillPath (glowLine, xf);
+    g.setColour (t.dark ? emissive (accent) : accent);
+    g.fillPath (pointer, xf);
+
+    // The name, or the exact value while the hand is on it.
+    const juce::Rectangle<float> labelArea ((static_cast<float> (getWidth()) - labelW) * 0.5f, static_cast<float> (d) + 29.0f, labelW, 18.0f);
+    if ((hover.value > 0.5f || dragging) && ! recording)
+        drawText (g, link.text(), labelArea, Fonts::mono (9.5f), t.dark ? emissive (accent) : accent.darker (0.38f), juce::Justification::centredTop);
+    else
+        drawText (g, name, labelArea, d <= 36 ? Fonts::jost (8.5f, true, 0.08f) : Fonts::jost (9.5f, true, 0.12f), t.label, juce::Justification::centredTop);
+}
+
+void LedKnob::mouseEnter (const juce::MouseEvent&) { hover.target = 1.0f; }
+
+void LedKnob::mouseExit (const juce::MouseEvent&)
+{
+    if (! dragging)
+        hover.target = 0.0f;
+}
+
+void LedKnob::mouseDown (const juce::MouseEvent&)
+{
+    dragging = true;
+    dragStart = link.normalised();
+    touch.target = 1.0f;
+    link.begin();
+    repaint();
+}
+
+void LedKnob::mouseDrag (const juce::MouseEvent& e)
+{
+    const float sensitivity = e.mods.isShiftDown() ? 1800.0f : 240.0f;
+    link.set (dragStart - static_cast<float> (e.getDistanceFromDragStartY()) / sensitivity);
+    shown.snap (link.normalised());
+    repaint();
+}
+
+void LedKnob::mouseUp (const juce::MouseEvent&)
+{
+    dragging = false;
+    link.end();
+    touch.target = 0.0f;
+    if (! isMouseOver())
+        hover.target = 0.0f;
+    repaint();
+}
+
+void LedKnob::mouseDoubleClick (const juce::MouseEvent&) { link.setOnce (link.defaultNormalised()); } // the ring glides back
+
+void LedKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    link.setOnce (link.normalised() + w.deltaY * (e.mods.isShiftDown() ? 0.01f : 0.05f));
+}
+
+void LedKnob::animate (float dt)
+{
+    bool changed = hover.moving() || touch.moving();
+    hover.step (dt, 0.16f);
+    touch.step (dt, 0.22f);
+    if (! dragging)
+    {
+        shown.target = link.normalised(); // the host's automation, a preset, undo
+        if (reducedMotion)
+            shown.snap (shown.target);
+        if (shown.moving())
+        {
+            shown.step (dt, 0.32f);
+            changed = true;
+        }
+    }
+    if (dimmed)
+    {
+        const float want = dimmed() ? 1.0f : 0.0f;
+        if (want != dim)
+        {
+            dim = want;
+            setAlpha (1.0f - 0.62f * dim);
+        }
+    }
+    if (changed)
+        repaint();
+}
+
+//==============================================================================
+// Keys
+
+void drawKeyFace (juce::Graphics& g, juce::Rectangle<float> r, float corner, juce::Colour accent, float light, float press, float hoverAmount)
+{
+    const auto& t = theme();
+    const float sink = press * 1.2f + light * 0.6f;
+    const auto face = r.translated (0.0f, sink);
+    drawSoftShadow (g, r, corner, 0.12f * (1.0f - 0.6f * juce::jmax (press, light)), 2.4f - sink, 3.0f);
+    g.setGradientFill (juce::ColourGradient (t.keyTop, 0.0f, face.getY(), t.keyBottom, 0.0f, face.getBottom(), false));
+    g.fillRoundedRectangle (face, corner);
+    if (light > 0.002f)
+    {
+        // Lit from inside: all of the colour stays within the key's own shape, nothing spills around it.
+        juce::Graphics::ScopedSaveState s (g);
+        juce::Path shape;
+        shape.addRoundedRectangle (face, corner);
+        g.reduceClipRegion (shape);
+        g.setGradientFill (juce::ColourGradient (accent.brighter (0.3f).withAlpha (light), 0.0f, face.getY(), accent.withAlpha (light), 0.0f, face.getBottom(), false));
+        g.fillRect (face);
+        // A hot core under the top surface and a bright inner rim, like light behind frosted plastic.
+        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha ((t.neon ? 0.4f : 0.28f) * light), face.getCentreX(),
+                                                 face.getY() + face.getHeight() * 0.35f, juce::Colours::white.withAlpha (0.0f), face.getX(),
+                                                 face.getY() + face.getHeight() * 0.35f, true));
+        g.fillRect (face);
+        g.setColour (accent.brighter (0.8f).withAlpha (0.55f * light));
+        g.drawRoundedRectangle (face.reduced (1.5f), corner - 1.5f, 1.2f);
+    }
+    if (hoverAmount > 0.01f && light < 0.99f)
+    {
+        g.setColour ((t.dark ? juce::Colours::white : t.shadow).withAlpha (0.05f * hoverAmount * (1.0f - light)));
+        g.fillRoundedRectangle (face, corner);
+    }
+    {
+        juce::Graphics::ScopedSaveState s (g);
+        g.reduceClipRegion (face.withHeight (corner + 2.0f).getSmallestIntegerContainer());
+        g.setColour (juce::Colours::white.withAlpha (t.dark ? 0.1f + 0.3f * light : 0.95f - 0.5f * light));
+        g.drawRoundedRectangle (face.reduced (1.0f), corner - 1.0f, 1.0f);
+    }
+    g.setColour (t.keyEdge.interpolatedWith (accent.darker (0.35f), light));
+    g.drawRoundedRectangle (face.reduced (0.5f), corner, 1.0f);
+}
+
+Key::Key (const juce::String& txt, juce::Colour c, Icon i, bool led) : text (txt), role (Accent::of (c)), icon (i), showLed (led)
+{
+    setRepaintsOnMouseActivity (false);
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+void Key::bind (APVTS& state, const juce::String& paramId, int step)
+{
+    link = ParamLink (state, paramId);
+    setComponentID (paramId);
+    onStep = step;
+    setTooltip (link.name());
+    on = link.index() == onStep;
+    light.snap (on ? 1.0f : 0.0f);
+}
+
+void Key::setOn (bool shouldBeOn)
+{
+    if (on == shouldBeOn)
+        return;
+    on = shouldBeOn;
+    light.target = on ? 1.0f : 0.0f;
+    if (reducedMotion)
+        light.snap (light.target);
+    repaint();
+}
+
+void Key::paint (juce::Graphics& g)
+{
+    LayoutScope scope (this, "key " + text);
+    const auto accent = role.get();
+    const auto& t = theme();
+    const auto r = getLocalBounds().toFloat().reduced (2.5f);
+    const float corner = juce::jmin (8.0f, r.getHeight() * 0.5f);
+    recordShape (r);
+    drawKeyFace (g, r, corner, accent, light.value, press.value, hover.value);
+
+    const float sink = press.value * 1.2f + light.value * 0.6f;
+    const auto face = r.translated (0.0f, sink);
+    const auto ink = t.label.interpolatedWith (onText (accent), light.value);
+    if (icon != Icon::none)
+    {
+        const auto path = iconPath (icon);
+        g.setColour (ink);
+        g.strokePath (path, juce::PathStrokeType (1.6f, juce::PathStrokeType::mitered, juce::PathStrokeType::butt),
+                      juce::AffineTransform::translation (face.getCentreX() - 12.0f, face.getCentreY() - 7.0f));
+        return;
+    }
+    const auto font = Fonts::jost (fontPx, true, 0.1f);
+    const float tw = textWidth (font, text);
+    const float padding = 10.0f, ledSpace = 13.0f;
+    auto place = showLed && toggles ? ledPlace : LedPlace::none;
+    if (place == LedPlace::automatic)
+        place = tw + ledSpace <= face.getWidth() - padding ? LedPlace::beside : LedPlace::top;
+    const float besideSpace = place == LedPlace::beside ? ledSpace : 0.0f;
+    const float available = face.getWidth() - padding - besideSpace;
+    const float shownW = juce::jmin (tw, available);
+    const float x0 = face.getCentreX() - (shownW + besideSpace) * 0.5f;
+    if (place == LedPlace::beside || place == LedPlace::top)
+    {
+        const auto dot = place == LedPlace::beside ? juce::Rectangle<float> (x0, face.getCentreY() - 3.0f, 6.0f, 6.0f)
+                                                   : juce::Rectangle<float> (face.getCentreX() - 7.0f, face.getY() + 3.5f, 14.0f, 2.5f);
+        if (light.value > 0.01f)
+        {
+            juce::Graphics::ScopedSaveState s (g);
+            juce::Path shape;
+            shape.addRoundedRectangle (face, corner);
+            g.reduceClipRegion (shape); // the light's halo stays on the key
+            drawGlow (g, dot.getCentre(), 8.0f, juce::Colours::white, 0.5f * light.value);
+        }
+        g.setColour (t.ledOff.interpolatedWith (juce::Colours::white, light.value));
+        g.fillRoundedRectangle (dot, dot.getHeight() * 0.5f);
+        if (light.value < 0.5f)
+        {
+            g.setColour (t.shadow.withAlpha (t.dark ? 0.6f : 0.18f));
+            g.drawRoundedRectangle (dot.reduced (0.4f), dot.getHeight() * 0.5f - 0.4f, 0.8f);
+        }
+    }
+    drawText (g, text, { x0 + besideSpace, face.getY(), shownW + 1.0f, face.getHeight() }, font, ink, juce::Justification::centredLeft);
+}
+
+void Key::mouseDown (const juce::MouseEvent&)
+{
+    press.snap (1.0f); // the key answers on press, not on release
+    repaint();
+}
+
+void Key::mouseUp (const juce::MouseEvent& e)
+{
+    press.target = 0.0f;
+    if (! getLocalBounds().contains (e.getPosition()))
+        return;
+    if (! toggles)
+    {
+        light.snap (1.0f); // a flash: the action was taken
+        light.target = 0.0f;
+        if (onClick)
+            onClick();
+        return;
+    }
+    const bool next = ! on;
+    if (link.isValid() && ! follow)
+        link.setIndex (next ? onStep : 0);
+    setOn (next);
+    if (onChange)
+        onChange (next);
+}
+
+void Key::mouseEnter (const juce::MouseEvent&) { hover.target = 1.0f; }
+void Key::mouseExit (const juce::MouseEvent&) { hover.target = 0.0f; }
+
+void Key::animate (float dt)
+{
+    if (follow)
+        setOn (follow());
+    else if (link.isValid())
+        setOn (link.index() == onStep);
+    if (! (light.moving() || press.moving() || hover.moving()))
+        return;
+    light.step (dt, 0.14f);
+    press.step (dt, 0.12f);
+    hover.step (dt, 0.14f);
+    repaint();
+}
+
+//==============================================================================
+// KeyGroup
+
+KeyGroup::KeyGroup (juce::StringArray i, juce::Colour c, int w, int g) : items (std::move (i)), role (Accent::of (c)), itemW (w), gap (g)
+{
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+void KeyGroup::bind (APVTS& state, const juce::String& paramId)
+{
+    link = ParamLink (state, paramId);
+    setComponentID (paramId);
+    selected = juce::jlimit (0, items.size() - 1, link.index());
+    slide.snap (static_cast<float> (selected));
+}
+
+juce::Rectangle<float> KeyGroup::itemBounds (int i) const
+{
+    return juce::Rectangle<float> (static_cast<float> (i * (itemW + gap)), 0.0f, static_cast<float> (itemW), static_cast<float> (getHeight())).reduced (2.5f, 3.0f);
+}
+
+void KeyGroup::setSelected (int index)
+{
+    index = juce::jlimit (0, items.size() - 1, index);
+    if (index == selected)
+        return;
+    selected = index;
+    slide.target = static_cast<float> (selected);
+    if (reducedMotion)
+        slide.snap (slide.target);
+    repaint();
+}
+
+void KeyGroup::paint (juce::Graphics& g)
+{
+    LayoutScope scope (this, "group " + items.joinIntoString ("/"));
+    const auto accent = role.get();
+    const auto& t = theme();
+    const auto all = getLocalBounds().toFloat();
+    recordShape (all);
+    drawWell (g, all, 9.0f);
+    // The light, between two items while it slides.
+    const float s = slide.value;
+    const int a = juce::jlimit (0, items.size() - 1, static_cast<int> (std::floor (s)));
+    const int b = juce::jmin (items.size() - 1, a + 1);
+    const float f = s - static_cast<float> (a);
+    const auto ra = itemBounds (a), rb = itemBounds (b);
+    const juce::Rectangle<float> pill (ra.getX() + (rb.getX() - ra.getX()) * f, ra.getY(), ra.getWidth(), ra.getHeight());
+    {
+        // The light spills inside the groove only, never past the control's edge.
+        juce::Graphics::ScopedSaveState saved (g);
+        juce::Path groove;
+        groove.addRoundedRectangle (all.reduced (1.0f), 8.0f);
+        g.reduceClipRegion (groove);
+        drawKeyFace (g, pill, 7.0f, accent, 1.0f, 0.0f, 0.0f);
+    }
+    for (int i = 0; i < items.size(); ++i)
+    {
+        const float nearness = juce::jlimit (0.0f, 1.0f, 1.0f - std::abs (s - static_cast<float> (i)));
+        auto colour = (i == hot ? t.ink : t.label).interpolatedWith (onText (accent), nearness);
+        drawText (g, items[i], itemBounds (i).translated (0.0f, nearness * 0.6f), Fonts::jost (fontPx, true, 0.1f), colour, juce::Justification::centred);
+    }
+}
+
+void KeyGroup::mouseDown (const juce::MouseEvent& e)
+{
+    const int i = juce::jlimit (0, items.size() - 1, static_cast<int> (e.position.x / static_cast<float> (itemW + gap)));
+    if (i == selected)
+        return;
+    if (link.isValid())
+        link.setIndex (i);
+    setSelected (i);
+    if (onChange)
+        onChange (i);
+}
+
+void KeyGroup::mouseMove (const juce::MouseEvent& e)
+{
+    const int i = juce::jlimit (0, items.size() - 1, static_cast<int> (e.position.x / static_cast<float> (itemW + gap)));
+    if (i != hot)
+    {
+        hot = i;
+        repaint();
+    }
+}
+
+void KeyGroup::mouseExit (const juce::MouseEvent&)
+{
+    hot = -1;
+    repaint();
+}
+
+void KeyGroup::animate (float dt)
+{
+    if (link.isValid())
+        setSelected (link.index());
+    if (! slide.moving())
+        return;
+    slide.step (dt, 0.26f, 1.0f);
+    repaint();
+}
+
+//==============================================================================
+// Choice
+
+Choice::Choice (APVTS& state, const juce::String& paramId, juce::Colour c) : link (state, paramId), items (link.choices()), role (Accent::of (c))
+{
+    setComponentID (paramId);
+    shownIndex = link.index();
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+void Choice::paint (juce::Graphics& g)
+{
+    LayoutScope scope (this, "choice " + items[shownIndex]);
+    const auto accent = role.get();
+    const auto& t = theme();
+    const auto r = getLocalBounds().toFloat().reduced (2.0f);
+    recordShape (r);
+    drawScreen (g, r, 7.0f);
+    float x = r.getX() + (prefix.isNotEmpty() ? 9.0f : 10.0f);
+    if (prefix.isNotEmpty())
+    {
+        const auto small = Fonts::jost (7.0f, true, 0.1f);
+        const float pw = textWidth (small, prefix);
+        drawText (g, prefix, { x, r.getY(), pw + 1.0f, r.getHeight() }, small, t.screenCaption, juce::Justification::centredLeft);
+        x += pw + 4.0f;
+    }
+    drawText (g, items[shownIndex], { x, r.getY(), r.getRight() - 18.0f - x, r.getHeight() }, Fonts::jost (10.0f, false, 0.04f), t.screenText,
+              juce::Justification::centredLeft);
+    juce::Path chevron;
+    chevron.startNewSubPath (0.0f, 0.0f);
+    chevron.lineTo (3.5f, 4.0f);
+    chevron.lineTo (7.0f, 0.0f);
+    const juce::Point<float> at (r.getRight() - 17.0f, r.getCentreY() - 2.0f);
+    drawGlow (g, at + juce::Point<float> (3.5f, 2.0f), 8.0f, emissive (accent), isMouseOver() ? 0.6f : 0.3f);
+    g.setColour (emissive (accent));
+    g.strokePath (chevron, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), juce::AffineTransform::translation (at));
+    drawScreenGlass (g, r, 7.0f);
+}
+
+void Choice::mouseDown (const juce::MouseEvent&)
+{
+    juce::PopupMenu menu;
+    for (int i = 0; i < items.size(); ++i)
+        menu.addItem (i + 1, items[i], true, i == shownIndex);
+    juce::Component::SafePointer<Choice> safe (this);
+    showMenu (menu, this, [safe] (int result) {
+        if (safe != nullptr && result > 0)
+        {
+            safe->link.setIndex (result - 1);
+            safe->shownIndex = result - 1;
+            safe->repaint();
+        }
+    });
+}
+
+void Choice::animate (float)
+{
+    const int i = juce::jlimit (0, juce::jmax (0, items.size() - 1), link.index());
+    if (i != shownIndex)
+    {
+        shownIndex = i;
+        repaint();
+    }
+    if (dimmed)
+    {
+        const float want = dimmed() ? 1.0f : 0.0f;
+        if (want != dim)
+        {
+            dim = want;
+            setAlpha (1.0f - 0.55f * dim);
+        }
+    }
+}
+
+//==============================================================================
+// AmountBar
+
+AmountBar::AmountBar (APVTS& state, const juce::String& paramId) : link (state, paramId)
+{
+    setComponentID (paramId);
+    shown.snap (link.normalised());
+    baseTip = link.name();
+    setTooltip (baseTip);
+    setRepaintsOnMouseActivity (false);
+    setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+}
+
+juce::Rectangle<float> AmountBar::groove() const
+{
+    const auto r = getLocalBounds().toFloat().withTrimmedRight (readoutWidth + 8.0f);
+    return r.withSizeKeepingCentre (r.getWidth(), 14.0f);
+}
+
+void AmountBar::paint (juce::Graphics& g)
+{
+    LayoutScope scope (this, "amount " + baseTip);
+    const auto& t = theme();
+    const auto track = groove();
+    recordShape (track);
+    drawWell (g, track, 7.0f);
+    const float v = shown.value * 2.0f - 1.0f; // -1..1
+    const auto inner = track.reduced (3.0f);
+    const float cx = inner.getCentreX();
+    const float x = cx + v * inner.getWidth() * 0.5f;
+    const auto accent = ! isActive ? t.grey : (v >= 0.0f ? t.orange : t.cobalt);
+    const float mag = std::abs (v);
+
+    // The centre mark, then the light from it to the value (inside the groove only).
+    g.setColour (t.caption.withAlpha (0.55f));
+    g.fillRect (cx - 0.5f, track.getY() + 2.0f, 1.0f, track.getHeight() - 4.0f);
+    if (mag > 0.002f)
+    {
+        juce::Graphics::ScopedSaveState s (g);
+        juce::Path shape;
+        shape.addRoundedRectangle (track.reduced (1.0f), 6.0f);
+        g.reduceClipRegion (shape);
+        const juce::Rectangle<float> fill (juce::jmin (cx, x), inner.getY(), std::abs (x - cx), inner.getHeight());
+        g.setGradientFill (juce::ColourGradient (accent.brighter (0.25f).withAlpha (isActive ? 0.95f : 0.45f), 0.0f, fill.getY(),
+                                                 accent.withAlpha (isActive ? 0.95f : 0.45f), 0.0f, fill.getBottom(), false));
+        g.fillRoundedRectangle (fill, 4.0f);
+        if (isActive)
+            drawGlow (g, { x, track.getCentreY() }, 12.0f, accent, (t.dark ? 0.7f : 0.45f) * (0.4f + 0.6f * mag));
+    }
+    // The cap: a small lit bar at the value.
+    const juce::Rectangle<float> cap (x - 2.0f, track.getY() - 2.0f, 4.0f, track.getHeight() + 4.0f);
+    g.setColour (t.dark ? emissive (accent) : accent.darker (0.15f));
+    g.fillRoundedRectangle (cap, 2.0f);
+    g.setColour (juce::Colours::white.withAlpha (t.dark ? 0.7f : 0.85f));
+    g.fillRoundedRectangle (cap.reduced (1.2f, 3.0f), 0.8f);
+    if (hover.value > 0.01f)
+    {
+        g.setColour (accent.withAlpha (0.45f * hover.value));
+        g.drawRoundedRectangle (track.expanded (1.2f), 8.0f, 1.2f);
+    }
+
+    // The value.
+    const int pct = juce::roundToInt (v * 100.0f);
+    const auto text = (pct > 0 ? "+" : "") + juce::String (pct) + " %";
+    const juce::Rectangle<float> readout (static_cast<float> (getWidth()) - readoutWidth, 0.0f, readoutWidth, static_cast<float> (getHeight()));
+    const auto ink = pct == 0 || ! isActive ? t.caption : (t.dark ? emissive (accent) : accent.darker (0.38f));
+    drawText (g, text, readout, Fonts::mono (10.0f), ink, juce::Justification::centredRight);
+    if (! isActive && pct != 0)
+    {
+        // Struck through: this route does nothing (the tooltip says why).
+        const float w = textWidth (Fonts::mono (10.0f), text);
+        g.setColour (t.caption);
+        g.fillRect (readout.getRight() - w - 1.0f, readout.getCentreY(), w + 2.0f, 1.0f);
+    }
+}
+
+void AmountBar::mouseEnter (const juce::MouseEvent&) { hover.target = 1.0f; }
+
+void AmountBar::mouseExit (const juce::MouseEvent&)
+{
+    if (! dragging)
+        hover.target = 0.0f;
+}
+
+void AmountBar::mouseDown (const juce::MouseEvent&)
+{
+    dragging = true;
+    dragStart = link.normalised();
+    link.begin();
+}
+
+void AmountBar::mouseDrag (const juce::MouseEvent& e)
+{
+    // The whole range across the groove (Shift: a sixth of it), from where the value was: no jump on the click.
+    const float span = groove().getWidth() * (e.mods.isShiftDown() ? 6.0f : 1.0f);
+    link.set (dragStart + static_cast<float> (e.getDistanceFromDragStartX()) / juce::jmax (1.0f, span));
+    shown.snap (link.normalised());
+    repaint();
+}
+
+void AmountBar::mouseUp (const juce::MouseEvent&)
+{
+    dragging = false;
+    link.end();
+    if (! isMouseOver())
+        hover.target = 0.0f;
+}
+
+void AmountBar::mouseDoubleClick (const juce::MouseEvent&) { link.setOnce (link.defaultNormalised()); }
+
+void AmountBar::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    link.setOnce (link.normalised() + (w.deltaX != 0.0f ? w.deltaX : w.deltaY) * (e.mods.isShiftDown() ? 0.005f : 0.025f));
+}
+
+void AmountBar::animate (float dt)
+{
+    bool changed = hover.moving();
+    hover.step (dt, 0.16f);
+    if (! dragging)
+    {
+        shown.target = link.normalised();
+        if (reducedMotion)
+            shown.snap (shown.target);
+        if (shown.moving())
+        {
+            shown.step (dt, 0.32f);
+            changed = true;
+        }
+    }
+    const bool nowActive = ! active || active();
+    if (nowActive != isActive)
+    {
+        isActive = nowActive;
+        setTooltip (isActive ? baseTip : baseTip + ": no effect. " + inactiveReason);
+        changed = true;
+    }
+    if (changed)
+        repaint();
+}
+
+//==============================================================================
+// Fader3D
+
+Fader3D::Fader3D (APVTS& state, const juce::String& paramId, const juce::String& l, juce::Colour c) : link (state, paramId), label (l), role (Accent::of (c))
+{
+    setComponentID (paramId);
+    shownValue = link.normalised();
+    setTooltip (link.name());
+    setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+}
+
+juce::Rectangle<float> Fader3D::track() const
+{
+    // The slot sits right of centre; the LED ladder stands clear of the cap on its left.
+    return { static_cast<float> (getWidth()) * 0.5f + 5.0f - 3.0f, 12.0f, 6.0f, static_cast<float> (getHeight()) - 22.0f - 24.0f };
+}
+
+void Fader3D::paint (juce::Graphics& g)
+{
+    LayoutScope scope (this, "fader " + label);
+    const auto accent = role.get();
+    const auto& t = theme();
+    const auto tr = track();
+    recordShape ({ tr.getCentreX() - 25.0f, tr.getY() - 10.0f, 41.0f, tr.getHeight() + 20.0f });
+    // The slot.
+    const auto slot = tr.expanded (1.5f, 6.0f);
+    g.setColour (t.dark ? juce::Colour (0xff07080b) : t.well.darker (0.06f));
+    g.fillRoundedRectangle (slot, 3.0f);
+    g.setGradientFill (juce::ColourGradient (t.shadow.withAlpha (t.dark ? 0.8f : 0.25f), slot.getX(), 0.0f, t.shadow.withAlpha (0.0f), slot.getRight(), 0.0f, false));
+    g.fillRoundedRectangle (slot, 3.0f);
+    // LED ladder.
+    const float value = shownValue;
+    constexpr int segs = 22;
+    const float segH = tr.getHeight() / static_cast<float> (segs);
+    for (int i = 0; i < segs; ++i)
+    {
+        const float f = (static_cast<float> (i) + 0.5f) / static_cast<float> (segs);
+        const float lit = juce::jlimit (0.0f, 1.0f, (value - f) * static_cast<float> (segs) + 0.5f);
+        const juce::Rectangle<float> led (tr.getCentreX() - 24.0f, tr.getBottom() - (static_cast<float> (i) + 1.0f) * segH + 1.0f, 5.0f, segH - 2.0f);
+        if (lit > 0.02f)
+            drawGlow (g, led.getCentre(), 6.0f, accent, (t.dark ? 0.55f : 0.3f) * lit);
+        g.setColour (t.ledOff.interpolatedWith (accent, lit));
+        g.fillRoundedRectangle (led, 1.0f);
+    }
+    // The cap.
+    const float y = tr.getBottom() - value * tr.getHeight();
+    const juce::Rectangle<float> cap (tr.getCentreX() - 15.0f, y - 9.0f, 30.0f, 18.0f);
+    drawSoftShadow (g, cap, 4.0f, 0.18f, 3.0f, 4.0f);
+    g.setGradientFill (juce::ColourGradient (t.keyTop, 0.0f, cap.getY(), t.keyBottom.darker (t.dark ? 0.1f : 0.04f), 0.0f, cap.getBottom(), false));
+    g.fillRoundedRectangle (cap, 4.0f);
+    g.setColour (juce::Colours::white.withAlpha (t.dark ? 0.12f : 0.9f));
+    g.fillRect (cap.getX() + 3.0f, cap.getY() + 1.0f, cap.getWidth() - 6.0f, 1.0f);
+    g.setColour (t.keyEdge);
+    g.drawRoundedRectangle (cap.reduced (0.5f), 4.0f, 1.0f);
+    for (float gy : { -5.0f, 5.0f })
+    {
+        g.setColour (t.shadow.withAlpha (t.dark ? 0.5f : 0.12f));
+        g.fillRect (cap.getX() + 6.0f, cap.getCentreY() + gy, cap.getWidth() - 12.0f, 1.0f);
+    }
+    drawGlow (g, cap.getCentre(), 12.0f, accent, (t.dark ? 0.6f : 0.35f) * (1.0f + hover.value * 0.5f));
+    g.setColour (t.dark ? emissive (accent) : accent);
+    g.fillRoundedRectangle (cap.getX() + 5.0f, cap.getCentreY() - 1.0f, cap.getWidth() - 10.0f, 2.0f, 1.0f);
+    const juce::Rectangle<float> labelArea { 0.0f, static_cast<float> (getHeight()) - 16.0f, static_cast<float> (getWidth()), 14.0f };
+    if ((hover.value > 0.5f || dragging) && ! recording)
+        drawText (g, link.text(), labelArea, Fonts::mono (9.0f), t.dark ? emissive (accent) : accent.darker (0.38f), juce::Justification::centred);
+    else
+        drawText (g, label, labelArea, Fonts::jost (9.5f, true, 0.12f), t.label, juce::Justification::centred);
+}
+
+void Fader3D::setFromY (float y)
+{
+    const auto tr = track();
+    link.set ((tr.getBottom() - y) / tr.getHeight());
+    shownValue = link.normalised();
+    repaint();
+}
+
+void Fader3D::mouseDown (const juce::MouseEvent& e)
+{
+    dragging = true;
+    link.begin();
+    setFromY (e.position.y);
+}
+
+void Fader3D::mouseDrag (const juce::MouseEvent& e) { setFromY (e.position.y); }
+
+void Fader3D::mouseUp (const juce::MouseEvent&)
+{
+    dragging = false;
+    link.end();
+    repaint();
+}
+
+void Fader3D::mouseDoubleClick (const juce::MouseEvent&) { link.setOnce (link.defaultNormalised()); }
+void Fader3D::mouseEnter (const juce::MouseEvent&) { hover.target = 1.0f; }
+void Fader3D::mouseExit (const juce::MouseEvent&) { hover.target = 0.0f; }
+
+void Fader3D::animate (float dt)
+{
+    bool changed = false;
+    if (! dragging && std::abs (link.normalised() - shownValue) > 1.0e-4f)
+    {
+        shownValue = link.normalised();
+        changed = true;
+    }
+    if (hover.moving())
+    {
+        hover.step (dt, 0.16f);
+        changed = true;
+    }
+    if (changed)
+        repaint();
+}
+
+//==============================================================================
+// Wheel3D
+
+Wheel3D::Wheel3D (bool p, juce::Colour c, std::function<float()> r, std::function<void (float)> s)
+    : pitch (p), role (Accent::of (c)), received (std::move (r)), send (std::move (s))
+{
+    setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+}
+
+void Wheel3D::paint (juce::Graphics& g)
+{
+    LayoutScope scope (this, pitch ? "wheel PITCH" : "wheel MOD");
+    const auto accent = role.get();
+    const auto& t = theme();
+    const auto r = getLocalBounds().toFloat().reduced (0.5f);
+    recordShape (r);
+    g.setColour (t.dark ? juce::Colour (0xff06070a) : t.well.darker (0.08f));
+    g.fillRoundedRectangle (r, 6.0f);
+    g.setGradientFill (juce::ColourGradient (t.shadow.withAlpha (t.dark ? 0.8f : 0.22f), 0.0f, r.getY(), t.shadow.withAlpha (0.0f), 0.0f, r.getY() + 14.0f, false));
+    g.fillRoundedRectangle (r, 6.0f);
+
+    // The cylinder: light in the middle, falling off towards the top and bottom.
+    const auto body = r.reduced (3.5f, 5.0f);
+    juce::ColourGradient cyl (t.domeLo, 0.0f, body.getY(), t.domeLo, 0.0f, body.getBottom(), false);
+    cyl.addColour (0.5, t.domeHi);
+    cyl.addColour (0.25, t.domeMid);
+    cyl.addColour (0.75, t.domeMid);
+    g.setGradientFill (cyl);
+    g.fillRoundedRectangle (body, 3.0f);
+    const float cy = body.getCentreY(), R = body.getHeight() * 0.5f;
+    const float rot = pitch ? shown.value * 1.0f : (shown.value - 0.5f) * 2.0f;
+    constexpr float step = 0.2f;
+    for (float th = std::fmod (rot, step) - juce::MathConstants<float>::halfPi; th < juce::MathConstants<float>::halfPi; th += step)
+    {
+        const float y = cy + R * std::sin (th);
+        const float k = std::cos (th);
+        g.setColour (t.shadow.withAlpha ((t.dark ? 0.6f : 0.22f) * k));
+        g.fillRect (body.getX() + 1.5f, y - 0.5f * k, body.getWidth() - 3.0f, juce::jmax (0.4f, 1.0f * k));
+    }
+    // The marker band.
+    if (std::abs (rot) < 1.4f)
+    {
+        const float y = cy - R * std::sin (rot);
+        const float k = std::cos (rot);
+        drawGlow (g, { body.getCentreX(), y }, 10.0f, accent, (t.dark ? 0.8f : 0.45f) * k);
+        g.setColour (accent.withAlpha (0.4f + 0.6f * k));
+        g.fillRoundedRectangle (body.getX() + 1.0f, y - 2.0f * k, body.getWidth() - 2.0f, juce::jmax (1.0f, 4.0f * k), 1.5f);
+    }
+    // Edges of the slot over the wheel.
+    g.setColour (t.shadow.withAlpha (t.dark ? 0.6f : 0.15f));
+    g.drawRoundedRectangle (r, 6.0f, 1.0f);
+}
+
+void Wheel3D::mouseDown (const juce::MouseEvent&)
+{
+    held = true;
+    grabValue = shown.value;
+}
+
+void Wheel3D::mouseDrag (const juce::MouseEvent& e)
+{
+    const float v = grabValue - static_cast<float> (e.getDistanceFromDragStartY()) / 90.0f;
+    shown.snap (pitch ? juce::jlimit (-1.0f, 1.0f, v) : juce::jlimit (0.0f, 1.0f, v));
+    if (send)
+        send (shown.value);
+    repaint();
+}
+
+void Wheel3D::mouseUp (const juce::MouseEvent&)
+{
+    held = false;
+    if (pitch && send)
+        send (0.0f); // the pitch wheel's spring
+}
+
+void Wheel3D::animate (float dt)
+{
+    if (held)
+        return;
+    shown.target = received ? received() : 0.0f;
+    if (! shown.moving())
+        return;
+    if (reducedMotion)
+        shown.snap (shown.target);
+    else
+        shown.step (dt, 0.08f);
+    repaint();
+}
+
+//==============================================================================
+// Led
+
+Led::Led (const juce::String& c, juce::Colour a, std::function<float()> l) : caption (c), role (Accent::of (a)), level (std::move (l)) {}
+
+void Led::paint (juce::Graphics& g)
+{
+    LayoutScope scope (this, "led " + caption);
+    const auto accent = role.get();
+    const auto& t = theme();
+    drawText (g, caption, { 0.0f, 0.0f, static_cast<float> (getWidth()), 12.0f }, Fonts::jost (8.5f, true, 0.24f), t.caption, juce::Justification::centred);
+    const juce::Point<float> c (static_cast<float> (getWidth()) * 0.5f, 20.0f);
+    recordShape ({ c.x - 4.0f, c.y - 4.0f, 8.0f, 8.0f });
+    drawGlow (g, c, 11.0f, accent, (t.dark ? 0.9f : 0.6f) * shownLevel);
+    g.setColour (t.ledOff.interpolatedWith (accent, shownLevel));
+    g.fillEllipse (c.x - 3.2f, c.y - 3.2f, 6.4f, 6.4f);
+    if (shownLevel > 0.3f)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.6f * shownLevel));
+        g.fillEllipse (c.x - 1.2f, c.y - 1.4f, 2.4f, 2.4f);
+    }
+}
+
+void Led::animate (float)
+{
+    const float l = juce::jlimit (0.0f, 1.0f, level ? level() : 0.0f);
+    if (std::abs (l - shownLevel) < 0.01f)
+        return;
+    shownLevel = l;
+    repaint();
+}
+
+//==============================================================================
+// VoiceCounter
+
+VoiceCounter::VoiceCounter (APVTS& state, const juce::String& paramId) : link (state, paramId)
+{
+    setComponentID (paramId);
+    setTooltip (link.name());
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+void VoiceCounter::paint (juce::Graphics& g)
+{
+    LayoutScope scope (this, "voices");
+    const auto& t = theme();
+    drawText (g, "VOICES", { 0.0f, 0.0f, static_cast<float> (getWidth()), 14.0f }, Fonts::jost (9.5f, true, 0.12f), t.label, juce::Justification::centred);
+    const juce::Rectangle<float> r (1.5f, 19.0f, static_cast<float> (getWidth()) - 3.0f, static_cast<float> (getHeight()) - 21.0f);
+    recordShape (r);
+    drawScreen (g, r, 7.0f);
+    const auto orange = emissive (t.orange);
+    {
+        juce::Graphics::ScopedSaveState s (g);
+        juce::Path screen;
+        screen.addRoundedRectangle (r, 7.0f);
+        g.reduceClipRegion (screen);
+        drawGlow (g, r.getCentre(), 18.0f, orange, 0.35f);
+    }
+    drawText (g, juce::String (juce::roundToInt (link.value())), r, Fonts::mono (15.0f), t.screenText, juce::Justification::centred);
+    drawText (g, juce::String::fromUTF8 ("\xe2\x80\x93"), r.withWidth (22.0f), Fonts::jost (13.0f), t.screenCaption, juce::Justification::centred);
+    drawText (g, "+", r.withTrimmedLeft (r.getWidth() - 22.0f), Fonts::jost (13.0f), t.screenCaption, juce::Justification::centred);
+    drawScreenGlass (g, r, 7.0f);
+}
+
+void VoiceCounter::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.position.x < static_cast<float> (getWidth()) / 3.0f)
+        link.setIndex (link.index() - 1);
+    else if (e.position.x > static_cast<float> (getWidth()) * 2.0f / 3.0f)
+        link.setIndex (link.index() + 1);
+    repaint();
+}
+
+void VoiceCounter::animate (float)
+{
+    const int v = link.index();
+    if (v != shown)
+    {
+        shown = v;
+        repaint();
+    }
+}
+
+//==============================================================================
+// TabBar
+
+TabBar::TabBar (juce::StringArray n) : names (std::move (n)) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+
+namespace
+{
+juce::Font tabFont() { return Fonts::jost (9.5f, true, 0.16f); }
+} // namespace
+
+// Each tab is as wide as its name plus an equal share of the spare room, so a long name never squeezes.
+juce::Rectangle<float> TabBar::tabBounds (int i) const
+{
+    const auto font = tabFont();
+    const float gap = 3.0f;
+    float total = 0.0f;
+    for (const auto& n : names)
+        total += textWidth (font, n);
+    const float count = static_cast<float> (names.size());
+    const float extra = (static_cast<float> (getWidth()) - 12.0f - gap * (count - 1.0f) - total) / count;
+    float x = 6.0f;
+    for (int k = 0; k < i; ++k)
+        x += textWidth (font, names[k]) + extra + gap;
+    return { x, 4.0f, textWidth (font, names[i]) + extra, static_cast<float> (getHeight()) - 8.0f };
+}
+
+void TabBar::setSelected (int index)
+{
+    index = juce::jlimit (0, names.size() - 1, index);
+    if (index == selected)
+        return;
+    selected = index;
+    slide.target = static_cast<float> (index);
+    if (reducedMotion)
+        slide.snap (slide.target);
+    repaint();
+}
+
+void TabBar::paint (juce::Graphics& g)
+{
+    LayoutScope scope (this, "tabs");
+    const auto& t = theme();
+    const auto all = getLocalBounds().toFloat();
+    recordShape (all);
+    drawWell (g, all, 12.0f);
+    const float s = slide.value;
+    const int a = juce::jlimit (0, names.size() - 1, static_cast<int> (std::floor (s)));
+    const int b = juce::jmin (names.size() - 1, a + 1);
+    const float f = s - static_cast<float> (a);
+    const auto ra = tabBounds (a), rb = tabBounds (b);
+    {
+        juce::Graphics::ScopedSaveState saved (g);
+        juce::Path groove;
+        groove.addRoundedRectangle (all.reduced (1.0f), 11.0f);
+        g.reduceClipRegion (groove);
+        drawKeyFace (g, { ra.getX() + (rb.getX() - ra.getX()) * f, ra.getY(), ra.getWidth() + (rb.getWidth() - ra.getWidth()) * f, ra.getHeight() }, 9.0f,
+                     t.orange, 1.0f, 0.0f, 0.0f);
+    }
+    for (int i = 0; i < names.size(); ++i)
+    {
+        const float nearness = juce::jlimit (0.0f, 1.0f, 1.0f - std::abs (s - static_cast<float> (i)));
+        const auto base = i == hot ? t.ink : t.caption;
+        drawText (g, names[i], tabBounds (i).translated (0.0f, nearness * 0.6f), tabFont(), base.interpolatedWith (onText (t.orange), nearness),
+                  juce::Justification::centred);
+    }
+}
+
+void TabBar::mouseDown (const juce::MouseEvent& e)
+{
+    for (int i = 0; i < names.size(); ++i)
+        if (tabBounds (i).contains (e.position) && i != selected)
+        {
+            setSelected (i);
+            if (onChange)
+                onChange (i);
+        }
+}
+
+void TabBar::mouseMove (const juce::MouseEvent& e)
+{
+    int h = -1;
+    for (int i = 0; i < names.size(); ++i)
+        if (tabBounds (i).contains (e.position))
+            h = i;
+    if (h != hot)
+    {
+        hot = h;
+        repaint();
+    }
+}
+
+void TabBar::mouseExit (const juce::MouseEvent&)
+{
+    hot = -1;
+    repaint();
+}
+
+void TabBar::animate (float dt)
+{
+    if (! slide.moving())
+        return;
+    slide.step (dt, 0.3f, 1.0f);
+    repaint();
+}
+
+//==============================================================================
+// IconButton
+
+IconButton::IconButton (std::vector<juce::Path> p, const juce::String& tooltip) : paths (std::move (p)), tip (tooltip)
+{
+    setTooltip (tooltip);
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+void IconButton::paint (juce::Graphics& g)
+{
+    LayoutScope scope (this, "icon " + tip);
+    const auto& t = theme();
+    const auto r = getLocalBounds().toFloat();
+    recordShape (r.reduced (4.0f));
+    if (hover.value > 0.01f)
+    {
+        g.setColour ((t.dark ? juce::Colours::white : t.shadow).withAlpha (0.07f * hover.value));
+        g.fillEllipse (r.withSizeKeepingCentre (26.0f, 26.0f));
+    }
+    g.setColour (t.label.interpolatedWith (t.ink, hover.value));
+    for (const auto& p : paths)
+        g.strokePath (p, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                      juce::AffineTransform::translation (r.getCentreX() - 9.0f, r.getCentreY() - 9.0f));
+}
+
+void IconButton::mouseDown (const juce::MouseEvent&)
+{
+    if (onClick)
+        onClick();
+}
+
+void IconButton::mouseEnter (const juce::MouseEvent&) { hover.target = 1.0f; }
+void IconButton::mouseExit (const juce::MouseEvent&) { hover.target = 0.0f; }
+
+void IconButton::animate (float dt)
+{
+    if (! hover.moving())
+        return;
+    hover.step (dt, 0.16f);
+    repaint();
+}
+
+} // namespace augur5::spatial

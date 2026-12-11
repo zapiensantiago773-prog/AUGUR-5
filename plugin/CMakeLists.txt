@@ -43,7 +43,8 @@ juce_add_binary_data(AugurBinary
         resources/brand/tonal_lab/tonal-lab-mark-brand.svg
 )
 
-target_sources(Augur5 PRIVATE
+# The processor, and the interface in plugin/spatial (WHITE, DARK and NEON themes; D-065).
+set(AUGUR_PROCESSOR_SOURCES
     Parameters.h
     ParameterLayout.h
     ParameterLayout.cpp
@@ -56,25 +57,24 @@ target_sources(Augur5 PRIVATE
     AuguryModel.cpp
     PluginProcessor.h
     PluginProcessor.cpp
-    PluginEditor.h
-    PluginEditor.cpp
-    gui/Theme.h
-    gui/Theme.cpp
-    gui/AugurLookAndFeel.h
-    gui/AugurLookAndFeel.cpp
-    gui/Widgets.h
-    gui/Widgets.cpp
-    gui/Displays.h
-    gui/Displays.cpp
-    gui/Horizon.h
-    gui/Horizon.cpp
-    gui/FxPage.h
-    gui/FxPage.cpp
-    gui/Overlays.h
-    gui/Overlays.cpp
-    gui/AuguryPage.h
-    gui/AuguryPage.cpp
 )
+set(AUGUR_SPATIAL_SOURCES
+    spatial/Look.h
+    spatial/Look.cpp
+    spatial/Controls.h
+    spatial/Controls.cpp
+    spatial/Screens.h
+    spatial/Screens.cpp
+    spatial/PageScreens.cpp
+    spatial/Pages.h
+    spatial/FxScreens.cpp
+    spatial/AuguryScreens.cpp
+    spatial/Panels.cpp
+    spatial/SpatialEditor.h
+    spatial/SpatialEditor.cpp
+)
+
+target_sources(Augur5 PRIVATE ${AUGUR_PROCESSOR_SOURCES} ${AUGUR_SPATIAL_SOURCES})
 
 target_compile_definitions(Augur5 PUBLIC
     JUCE_WEB_BROWSER=0
@@ -104,21 +104,8 @@ target_sources(augur_preset_audit PRIVATE
     ${CMAKE_SOURCE_DIR}/tools/preset_audit/PackAnalysis.h
     ${CMAKE_SOURCE_DIR}/tools/preset_audit/ThreadCpu.h
     ${CMAKE_SOURCE_DIR}/tools/preset_audit/ThreadCpu.cpp
-    PluginProcessor.cpp
-    ParameterLayout.cpp
-    Presets.cpp
-    LegacyEffects.h
-    LegacyEffects.cpp
-    AuguryModel.cpp
-    PluginEditor.cpp
-    gui/Theme.cpp
-    gui/AugurLookAndFeel.cpp
-    gui/Widgets.cpp
-    gui/Displays.cpp
-    gui/Horizon.cpp
-    gui/FxPage.cpp
-    gui/Overlays.cpp
-    gui/AuguryPage.cpp
+    ${AUGUR_PROCESSOR_SOURCES}
+    ${AUGUR_SPATIAL_SOURCES}
 )
 target_compile_definitions(augur_preset_audit PRIVATE
     JUCE_WEB_BROWSER=0
@@ -134,3 +121,32 @@ target_link_libraries(augur_preset_audit PRIVATE
     juce::juce_dsp
     juce::juce_recommended_config_flags
 )
+
+# The interface's checks, run without a host: the layout of every tab in every theme (exit code = issues),
+# snapshots, and the paint and horizon timings (see tools/spatial_check).
+juce_add_console_app(augur_spatial_check PRODUCT_NAME "augur_spatial_check")
+target_include_directories(augur_spatial_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_sources(augur_spatial_check PRIVATE
+    ${CMAKE_SOURCE_DIR}/tools/spatial_check/main.cpp
+    ${CMAKE_SOURCE_DIR}/tools/preset_audit/ThreadCpu.h
+    ${CMAKE_SOURCE_DIR}/tools/preset_audit/ThreadCpu.cpp
+    ${AUGUR_PROCESSOR_SOURCES}
+    ${AUGUR_SPATIAL_SOURCES}
+)
+target_compile_definitions(augur_spatial_check PRIVATE
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_MODAL_LOOPS_PERMITTED=1
+    JucePlugin_Name="AUGUR-5"
+    JucePlugin_VersionString="${PROJECT_VERSION}"
+)
+target_link_libraries(augur_spatial_check PRIVATE
+    augur_dsp
+    AugurBinary
+    juce::juce_audio_utils
+    juce::juce_dsp
+    juce::juce_recommended_config_flags
+)
+if(MSVC)
+    target_compile_options(augur_spatial_check PRIVATE /utf-8)
+endif()

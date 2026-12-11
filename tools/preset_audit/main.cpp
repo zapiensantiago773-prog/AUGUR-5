@@ -4,18 +4,18 @@
 
 #include "LegacyEffects.h"
 #include "PackAnalysis.h"
-#include "gui/Theme.h"
 #include "Engine/SynthParams.h"
 #include "Parameters.h"
-#include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "ThreadCpu.h"
+#include "spatial/SpatialEditor.h"
 
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <thread>
 
@@ -109,14 +109,16 @@ int soak (const juce::String& presetName, double seconds)
 }
 } // namespace
 
-// --snapshot out.png [scale] [tab] [skin]: renders the plugin editor (design canvas) to a PNG, for layout review.
-// skin: 0 LIGHT, 1 NEON, 2 IMPERIAL (this run only: the user's saved choice is not touched).
-// tab: 0 MAIN, 1 MOD, 2 ARP, 3 VOICE, 4 FX, 5 AUGURY, 6 = the preset browser open, 7 = settings open,
+namespace sp = augur5::spatial;
+
+// --snapshot out.png [scale] [tab] [theme]: renders the plugin editor (design canvas) to a PNG, for layout review.
+// theme: 0 WHITE, 1 DARK, 2 NEON (this run only: the user's saved choice is not touched).
+// tab: 0 MAIN, 1 MOD, 2 ARP, 3 VOICE, 4 FX, 5 AUGURY, 6 = the presets panel open, 7 = settings open,
 // 10..18 = the FX tab showing effect 0..8, 19 = the MOD tab with a busy test matrix.
 int snapshot (const juce::String& path, float scale, int tab, int skin)
 {
     if (skin >= 0)
-        Augur5Editor::previewSkin (skin);
+        sp::SpatialEditor::previewTheme (static_cast<sp::ThemeId> (juce::jlimit (0, sp::numThemes - 1, skin)));
     std::unique_ptr<juce::AudioProcessor> base (createPluginFilter());
     base->setPlayConfigDetails (0, 2, 48000.0, 256);
     base->prepareToPlay (48000.0, 256);
@@ -141,15 +143,21 @@ int snapshot (const juce::String& path, float scale, int tab, int skin)
     }
     auto* editor = base->createEditorIfNeeded();
     editor->setScaleFactor (1.0f);
-    if (auto* augur = dynamic_cast<Augur5Editor*> (editor))
+    if (auto* augur = dynamic_cast<sp::SpatialEditor*> (editor))
     {
         augur->setScale (1.0f);
+        auto& canvas = augur->getCanvas();
+        canvas.showTab (tab >= 10 ? 4 : (tab >= 6 ? 0 : tab));
         if (tab >= 10)
-            augur->showEffect (tab - 10);
-        else if (tab >= 6)
-            augur->showOverlay (tab - 6);
-        else
-            augur->showTab (tab);
+            canvas.showEffect (tab - 10);
+        for (int i = 0; i < 15; ++i) // half a second of the editor's frames: every control shows the instrument
+            canvas.tick (1.0f / 30.0f);
+        if (tab == 6)
+            canvas.openPresets();
+        else if (tab == 7)
+            canvas.openSettings();
+        for (int i = 0; i < 15; ++i)
+            canvas.tick (1.0f / 30.0f);
     }
     const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, scale);
     juce::File file (juce::File::getCurrentWorkingDirectory().getChildFile (path));
@@ -739,7 +747,8 @@ int exportLogo (const juce::File& dir)
     {
         juce::Image scratch (juce::Image::ARGB, 8, 8, true);
         juce::Graphics g (scratch);
-        width = augur5::ui::drawAugurLogo (g, 0.0f, 0.0f);
+        sp::setTheme (sp::ThemeId::white); // ink on white
+        width = sp::drawAugurLogo (g, 0.0f, 0.0f);
     }
     constexpr float margin = 28.0f, height = 70.0f, zoom = 4.0f;
     // (Each Graphics is closed before its image is written: GPU-backed images are only flushed then.)
@@ -749,7 +758,7 @@ int exportLogo (const juce::File& dir)
             juce::Graphics g (image);
             g.fillAll (juce::Colours::white);
             g.addTransform (juce::AffineTransform::scale (zoom));
-            augur5::ui::drawAugurLogo (g, margin, margin);
+            sp::drawAugurLogo (g, margin, margin);
         }
         ok = write (image, dir.getChildFile ("AUGUR-5 logo.png")) && ok;
     }
@@ -1600,31 +1609,48 @@ int checkAuguryGui()
     auto& proc = *dynamic_cast<Augur5Processor*> (base.get());
     proc.setPlayConfigDetails (0, 2, sr, 256);
     proc.prepareToPlay (sr, 256);
-    auto* editor = dynamic_cast<Augur5Editor*> (proc.createEditorIfNeeded());
+    auto* editor = dynamic_cast<sp::SpatialEditor*> (proc.createEditorIfNeeded());
     if (editor == nullptr)
         return 2;
     editor->setScale (1.0f);
-    editor->showTab (5);
+    auto& canvas = editor->getCanvas();
+    canvas.showTab (5);
+    const auto frame = [&canvas] { canvas.tick (1.0f / 30.0f); }; // one of the editor's frames (its timer, by hand)
+    frame();
 
-    // The pad and the buttons, found in the editor like a user finds them on screen.
+    // The field and the keys, found in the editor like a user finds them on screen.
     juce::Component* pad = nullptr;
-    std::vector<juce::Button*> capture, recall, clear;
-    juce::Button* omen = nullptr;
+    std::vector<sp::Key*> capture, recall, clear;
+    sp::Key* omen = nullptr;
     std::function<void (juce::Component&)> walk = [&] (juce::Component& c) {
-        if (c.getComponentID() == "augury-pad")
+        if (dynamic_cast<sp::MorphField*> (&c) != nullptr)
             pad = &c;
-        if (auto* b = dynamic_cast<juce::Button*> (&c))
+        if (auto* k = dynamic_cast<sp::Key*> (&c))
         {
-            const auto t = b->getButtonText();
-            if (t == "CAPTURE") capture.push_back (b);
-            if (t == "RECALL") recall.push_back (b);
-            if (t == "CLEAR") clear.push_back (b);
-            if (t.startsWith ("CAST THE OMEN")) omen = b;
+            const auto t = k->getText();
+            if (t == "CAPTURE") capture.push_back (k);
+            if (t == "RECALL") recall.push_back (k);
+            if (t == "CLEAR") clear.push_back (k);
+            if (t.startsWith ("CAST THE OMEN")) omen = k;
         }
         for (auto* child : c.getChildren())
             walk (*child);
     };
     walk (*editor);
+    // A key pressed with the mouse (a disabled key takes no click), then a frame: the corners' keys follow the scene.
+    const auto press = [&] (sp::Key* k) {
+        if (k->isEnabled())
+        {
+            const auto centre = k->getLocalBounds().toFloat().getCentre();
+            const auto now = juce::Time::getCurrentTime();
+            const juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), centre, {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, k, k, now,
+                                      centre, now, 1, false);
+            editor->mouseDown (e); // the editor makes every gesture one undo step
+            k->mouseDown (e);
+            k->mouseUp (e);
+        }
+        frame();
+    };
     // (no window here, so "on screen" = visible all the way up to the editor, with a real size)
     const auto visibleInEditor = [editor] (juce::Component* c) {
         for (; c != nullptr && c != editor; c = c->getParentComponent())
@@ -1633,8 +1659,10 @@ int checkAuguryGui()
         return c == editor;
     };
     expect (pad != nullptr && visibleInEditor (pad) && pad->getWidth() > 400 && pad->getHeight() > 400,
-            "the morph pad is on screen in the AUGURY tab");
+            "the morph field is on screen in the AUGURY tab");
     expect (capture.size() == 4 && recall.size() == 4 && clear.size() == 4 && omen != nullptr, "4 corners with CAPTURE / RECALL / CLEAR, and CAST THE OMEN");
+    for (auto* k : clear) // from an empty scene, whatever this machine's last session left
+        press (k);
     if (failures > 0)
         return 1;
 
@@ -1664,19 +1692,20 @@ int checkAuguryGui()
     const auto valuesA = values();
     const float cutA = cutoff();
     const auto soundA = measure();
-    capture[0]->onClick();
+    press (capture[0]);
     presets.loadFactory (presets.findFactory ("Brass Section")); // POLY like A (a flight keeps the voice structure as played)
     pump();
     const auto valuesD = values();
     const float cutD = cutoff();
     const auto soundD = measure();
-    capture[3]->onClick();
+    press (capture[3]);
     expect (recall[0]->isEnabled() && recall[3]->isEnabled() && ! recall[1]->isEnabled() && ! recall[2]->isEnabled(),
             "CAPTURE filled corners A and D (their RECALL buttons are enabled)");
 
     // Fly the bird from A to D across the pad, then back to the middle, and let go.
-    const auto field = pad->getLocalBounds().toFloat().reduced (44.0f);
-    const auto at = [field] (float x, float y) { return juce::Point<float> (field.getX() + x * field.getWidth(), field.getY() + y * field.getHeight()); };
+    // Where the field shows each point (the ground is drawn in perspective), as a user aims at it.
+    auto* field = dynamic_cast<sp::MorphField*> (pad);
+    const auto at = [field] (float x, float y) { return field->pointFor ({ x, y }); };
     auto source = juce::Desktop::getInstance().getMainMouseSource();
     const auto event = [&] (juce::Point<float> p, juce::Point<float> down, bool dragged) {
         const auto now = juce::Time::getCurrentTime();
@@ -1729,8 +1758,8 @@ int checkAuguryGui()
     {
         presets.loadFactory (presets.findFactory ("Savanna Horn Lead"));
         pump();
-        capture[2]->onClick();
-        recall[0]->onClick(); // sound A, POLY
+        press (capture[2]);
+        press (recall[0]); // sound A, POLY
         const auto c0 = at (0.0f, 0.0f);
         pad->mouseDown (event (c0, c0, false));
         proc.prepareToPlay (sr, 256);
@@ -1783,16 +1812,16 @@ int checkAuguryGui()
             std::printf (" %.0f", level[w]);
         std::printf ("\n    before the flight %.1f dB, lowest during the flight and on C %.1f dB\n", before, lowest);
         expect (lowest > before - 20.0, "a chord held during a flight from a POLY corner to a UNISON one keeps sounding");
-        clear[2]->onClick();
+        press (clear[2]);
     }
 
     // RECALL, OMEN, CLEAR.
-    recall[0]->onClick();
+    press (recall[0]);
     expect (values() == valuesA && proc.getAugury().getPosition() == juce::Point<float> (0.0f, 0.0f), "RECALL A plays sound A and puts the bird there");
     const auto beforeOmen = values();
-    omen->onClick();
+    press (omen);
     expect (values() != beforeOmen && proc.getAugury().getLastSeed() > 0, "CAST THE OMEN changes the sound and numbers the omen");
-    clear[3]->onClick();
+    press (clear[3]);
     expect (! proc.getAugury().isFilled (3) && ! recall[3]->isEnabled(), "CLEAR D empties the corner (RECALL D disabled)");
     const auto beforeLone = values();
     pad->mouseDown (event (at (1.0f, 1.0f), at (1.0f, 1.0f), false));
@@ -1804,15 +1833,16 @@ int checkAuguryGui()
     {
         presets.loadFactory (presets.findFactory ("Brass Section"));
         pump();
-        capture[1]->onClick();
+        press (capture[1]);
         const juce::String name ("zz AUGURY tab check");
         const bool saved = presets.saveUser (name);
         const auto file = augur5::PresetManager::getUserFolder().getChildFile (name + ".augur5");
         for (auto* b : clear)
-            b->onClick();
+            press (b);
         const bool emptied = ! recall[0]->isEnabled() && ! recall[1]->isEnabled();
         presets.loadUser (file);
         pump(); // the editor's timer polls the tab
+        frame();
         expect (saved && emptied && recall[0]->isEnabled() && recall[1]->isEnabled() && ! recall[2]->isEnabled() && ! recall[3]->isEnabled(),
                 "loading a preset with a scene shows its corners in the open tab");
         file.deleteFile();
@@ -1824,9 +1854,199 @@ int checkAuguryGui()
     return failures == 0 ? 0 : 1;
 }
 
-// --check-skins: the SETTINGS skin buttons clicked as a user clicks them, with two editors open (two instances in a host):
-// both windows rebuild in the new skin and keep their tab and their open panel, the choice is remembered, and coming back
-// to LIGHT paints exactly what LIGHT painted before (no colour left behind). The user's saved skin is put back afterwards.
+// --augury-flights [out folder]: the morph between real factory sounds, as a user flies it: a chord held, 1 s on A, a
+// 3 s flight to B (the bird moved every 16 ms, as a mouse moves it), 1 s on B. Per flight: clicks (the
+// --check-preset-clicks detector: peak second difference over the local rms, against the 80 ms around it), the
+// switches and choices that changed at each moment, the loudest 10 ms and the quietest 20 ms against the corners'.
+// Exit code = clicks, plus flights more than 4 dB louder than their corners.
+int auguryFlights (const juce::File& wavDir)
+{
+    constexpr double sr = 48000.0;
+    constexpr int block = 256;
+    std::unique_ptr<juce::AudioProcessor> base (createPluginFilter());
+    auto& proc = *dynamic_cast<Augur5Processor*> (base.get());
+    proc.setPlayConfigDetails (0, 2, sr, block);
+    proc.prepareToPlay (sr, block);
+    auto& presets = proc.getPresets();
+    auto& augury = proc.getAugury();
+    const auto pump = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (40); };
+
+    // Pairs across the library: the first sounds of different families, and two of one family.
+    std::map<juce::String, std::vector<int>> byCategory;
+    for (int i = 0; i < presets.getNumFactoryPresets(); ++i)
+        byCategory[presets.getFactoryCategory (i)].push_back (i);
+    const auto first = [&byCategory] (const char* c, size_t k) {
+        const auto it = byCategory.find (c);
+        return it != byCategory.end() && it->second.size() > k ? it->second[k] : -1;
+    };
+    const std::vector<std::pair<int, int>> pairs { { first ("Pad", 0), first ("Lead", 0) }, { first ("Lead", 0), first ("Bass", 0) },
+                                                   { first ("Bass", 0), first ("Pad", 1) },  { first ("Keys", 0), first ("Pad", 2) },
+                                                   { first ("Pluck", 0), first ("Lead", 1) }, { first ("Pad", 0), first ("Pad", 3) },
+                                                   { first ("Signature", 0), first ("Keys", 1) }, { first ("Stab", 0), first ("Pad", 4) } };
+    std::vector<juce::RangedAudioParameter*> discrete;
+    for (auto* p : proc.AudioProcessor::getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p); rp != nullptr && ! rp->getParameterID().startsWith ("morph_")
+            && (dynamic_cast<juce::AudioParameterChoice*> (rp) != nullptr || dynamic_cast<juce::AudioParameterBool*> (rp) != nullptr
+                || dynamic_cast<juce::AudioParameterInt*> (rp) != nullptr))
+            discrete.push_back (rp);
+
+    int totalClicks = 0;
+    for (const auto& [a, b] : pairs)
+    {
+        if (a < 0 || b < 0)
+            continue;
+        for (int c = 0; c < 4; ++c)
+            augury.clear (c);
+        presets.loadFactory (b);
+        pump();
+        augury.capture (1, presets.getFactoryName (b));
+        presets.loadFactory (a);
+        pump();
+        augury.capture (0, presets.getFactoryName (a));
+        augury.placeBird ({ 0.0f, 0.0f });
+        proc.prepareToPlay (sr, block);
+
+        const int blocks = static_cast<int> (5.0 * sr / block);
+        std::vector<float> out (static_cast<size_t> (blocks * block), 0.0f);
+        std::vector<std::pair<size_t, juce::String>> switches;
+        juce::AudioBuffer<float> buffer (2, block);
+        double lastMove = -1.0;
+        bool flying = false;
+        for (int k = 0; k < blocks; ++k)
+        {
+            const double t = k * block / sr;
+            if (t >= 1.0 && t <= 4.0 && t - lastMove >= 0.016)
+            {
+                if (! flying)
+                {
+                    augury.beginMorph();
+                    flying = true;
+                }
+                std::vector<float> before;
+                for (auto* p : discrete)
+                    before.push_back (p->getValue());
+                augury.setPosition ({ static_cast<float> (juce::jlimit (0.0, 1.0, (t - 1.0) / 3.0)), 0.0f });
+                lastMove = t;
+                juce::String changed;
+                for (size_t i = 0; i < discrete.size(); ++i)
+                    if (discrete[i]->getValue() != before[i])
+                        changed << (changed.isEmpty() ? "" : " ") << discrete[i]->getParameterID();
+                if (changed.isNotEmpty())
+                    switches.push_back ({ static_cast<size_t> (k * block), changed });
+            }
+            if (flying && t > 4.0)
+            {
+                augury.endMorph();
+                flying = false;
+            }
+            juce::MidiBuffer midi;
+            if (k == 0)
+                for (int n : { 48, 55, 60, 64 })
+                    midi.addEvent (juce::MidiMessage::noteOn (1, n, static_cast<juce::uint8> (100)), 0);
+            buffer.clear();
+            proc.processBlock (buffer, midi);
+            for (int i = 0; i < block; ++i)
+                out[static_cast<size_t> (k * block + i)] = 0.5f * (buffer.getSample (0, i) + buffer.getSample (1, i));
+        }
+        juce::MidiBuffer off;
+        off.addEvent (juce::MidiMessage::allNotesOff (1), 0);
+        buffer.clear();
+        proc.processBlock (buffer, off);
+
+        // Clicks, as --check-preset-clicks finds them.
+        const size_t n = out.size(), win = 48, windows = n / win;
+        std::vector<double> peak (windows, 0.0), power (windows, 0.0);
+        for (size_t i = 2; i < n; ++i)
+        {
+            const size_t k = std::min (windows - 1, i / win);
+            peak[k] = std::max (peak[k], std::abs (static_cast<double> (out[i]) - 2.0 * out[i - 1] + out[i - 2]));
+            power[k] += static_cast<double> (out[i]) * out[i] / win;
+        }
+        std::vector<double> ratio (windows, -1.0);
+        for (size_t k = 3; k + 3 < windows; ++k)
+        {
+            double acc = 0.0;
+            for (size_t j = k - 3; j <= k + 3; ++j)
+                acc += power[j] / 7.0;
+            if (acc > 1.0e-9)
+                ratio[k] = peak[k] / std::sqrt (acc);
+        }
+        std::vector<std::pair<size_t, double>> clicks;
+        for (size_t k = static_cast<size_t> (0.98 * sr / win); k + 40 < windows; ++k) // the flight and after (the sound's own attack is not the morph's)
+        {
+            if (ratio[k] < 0.0)
+                continue;
+            std::vector<double> around;
+            for (size_t j = k - 40; j <= k + 40; ++j)
+                if ((j + 2 < k || j > k + 2) && ratio[j] >= 0.0)
+                    around.push_back (ratio[j]);
+            if (around.size() < 20)
+                continue;
+            std::nth_element (around.begin(), around.begin() + static_cast<long> (around.size() / 2), around.end());
+            const double score = ratio[k] / std::max (around[around.size() / 2], 1.0e-9);
+            if (score >= 6.0 && (clicks.empty() || k * win > clicks.back().first + 480))
+                clicks.push_back ({ k * win, score });
+        }
+        // The loudest 10 ms of the flight against the loudest of the corners (a blend that overdrives).
+        const auto loudest = [&out] (double t0, double t1) {
+            double best = 0.0;
+            for (size_t s0 = static_cast<size_t> (t0 * sr); s0 + 480 < static_cast<size_t> (t1 * sr) && s0 + 480 < out.size(); s0 += 240)
+            {
+                double acc = 0.0;
+                for (size_t i = s0; i < s0 + 480; ++i)
+                    acc += static_cast<double> (out[i]) * out[i];
+                best = std::max (best, acc / 480.0);
+            }
+            return 10.0 * std::log10 (best + 1.0e-30);
+        };
+        const auto quietest = [&out] (double t0, double t1) { // the quietest 20 ms (a hole in the flight)
+            double best = 1.0e30;
+            for (size_t s0 = static_cast<size_t> (t0 * sr); s0 + 960 < static_cast<size_t> (t1 * sr) && s0 + 960 < out.size(); s0 += 240)
+            {
+                double acc = 0.0;
+                for (size_t i = s0; i < s0 + 960; ++i)
+                    acc += static_cast<double> (out[i]) * out[i];
+                best = std::min (best, acc / 960.0);
+            }
+            return 10.0 * std::log10 (best + 1.0e-30);
+        };
+        const double cornerDb = std::max (loudest (0.5, 1.0), loudest (4.2, 5.0)), flightDb = loudest (1.0, 4.0);
+        const double cornerQuiet = std::min (quietest (0.5, 1.0), quietest (4.2, 5.0)), flightQuiet = quietest (1.0, 4.0);
+        std::printf ("%s -> %s: %d click(s), loudest in flight %+.1f dB, quietest %+.1f dB against the corners\n", presets.getFactoryName (a).toRawUTF8(),
+                     presets.getFactoryName (b).toRawUTF8(), static_cast<int> (clicks.size()), flightDb - cornerDb, flightQuiet - cornerQuiet);
+        for (const auto& [at, score] : clicks)
+        {
+            juce::String near;
+            for (const auto& [sw, ids] : switches)
+                if (sw <= at + 480 && at <= sw + static_cast<size_t> (0.05 * sr))
+                    near << ids << " ";
+            std::printf ("    click at %.3f s (x %.2f), %.1fx   %s\n", at / sr, juce::jlimit (0.0, 1.0, (at / sr - 1.0) / 3.0), score,
+                         near.isEmpty() ? "(no switch near)" : ("after: " + near).toRawUTF8());
+        }
+        for (const auto& [sw, ids] : switches)
+            std::printf ("    switch at %.3f s (x %.2f): %s\n", sw / sr, (sw / sr - 1.0) / 3.0, ids.toRawUTF8());
+        totalClicks += static_cast<int> (clicks.size());
+        if (flightDb - cornerDb > 4.0) // a blend louder than both sounds: something neither corner has (D-066)
+        {
+            std::printf ("    FAIL: the flight is %.1f dB louder than the corners\n", flightDb - cornerDb);
+            ++totalClicks;
+        }
+        if (wavDir != juce::File())
+        {
+            wavDir.createDirectory();
+            packaudit::writeWav (wavDir.getChildFile (presets.getFactoryName (a) + " to " + presets.getFactoryName (b) + ".wav"), out, out, sr);
+        }
+    }
+    for (int c = 0; c < 4; ++c)
+        augury.clear (c);
+    std::printf ("flights: %d problem(s) (clicks, or a flight over 4 dB louder than its corners)\n", totalClicks);
+    return totalClicks;
+}
+
+// --check-skins (also --check-themes): the SETTINGS theme keys clicked as a user clicks them, with two editors open (two
+// instances in a host): both windows repaint in the new theme and keep their tab and their open panel, the choice is
+// remembered, and coming back to WHITE paints exactly what WHITE painted before (no colour left behind). The user's
+// saved theme is put back afterwards.
 int checkSkins()
 {
     int failures = 0;
@@ -1838,21 +2058,23 @@ int checkSkins()
     const auto settings = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                               .getChildFile ("TONAL LAB")
                               .getChildFile ("AUGUR-5")
-                              .getChildFile ("settings.xml");
+                              .getChildFile ("spatial.xml");
     const bool hadSettings = settings.existsAsFile();
     juce::MemoryBlock saved;
     if (hadSettings)
         settings.loadFileAsData (saved);
 
-    Augur5Editor::previewSkin (0);
+    sp::SpatialEditor::previewTheme (sp::ThemeId::white);
+    const bool motionBefore = sp::reducedMotion;
+    sp::reducedMotion = true; // springs settle at once: the pictures compare the end states, not a fade
     std::unique_ptr<juce::AudioProcessor> procA (createPluginFilter()), procB (createPluginFilter());
     for (auto* p : { procA.get(), procB.get() })
     {
         p->setPlayConfigDetails (0, 2, 48000.0, 256);
         p->prepareToPlay (48000.0, 256);
     }
-    auto* a = dynamic_cast<Augur5Editor*> (procA->createEditorIfNeeded());
-    auto* b = dynamic_cast<Augur5Editor*> (procB->createEditorIfNeeded());
+    auto* a = dynamic_cast<sp::SpatialEditor*> (procA->createEditorIfNeeded());
+    auto* b = dynamic_cast<sp::SpatialEditor*> (procB->createEditorIfNeeded());
     if (a == nullptr || b == nullptr)
         return 2;
     for (auto* e : { a, b })
@@ -1860,42 +2082,57 @@ int checkSkins()
         e->setScale (1.0f);
         e->setScaleFactor (1.0f);
     }
-    a->showTab (2);     // ARP, with SETTINGS open on top
-    a->showOverlay (1);
-    b->showTab (4);     // FX
+    a->getCanvas().showTab (2); // ARP, with SETTINGS open on top
+    a->getCanvas().openSettings();
+    b->getCanvas().showTab (4); // FX
+    const auto frames = [a, b] {
+        for (int i = 0; i < 20; ++i)
+        {
+            a->getCanvas().tick (1.0f / 30.0f);
+            b->getCanvas().tick (1.0f / 30.0f);
+        }
+    };
 
     const auto shot = [] (juce::Component& c) { return c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f); };
-    // Pixels that differ, outside the horizon (it is animated: its sky and ridges move with time). A colour left behind
-    // by a dark skin changes a pixel by far more than 12/255; less is anti-aliasing (Direct2D's caches can round an
-    // edge pixel of a curve differently once IMPERIAL's mask has been drawn: seen once, 7/255).
+    // Pixels that differ, outside what moves with time (the horizon; the FX page's live screen). A colour left behind
+    // by another theme changes a pixel by far more than 12/255; less is anti-aliasing.
+    const juce::Rectangle<int> moving[] { { 388, 778, 760, 182 }, { 968, 324, 500, 408 } };
+    const auto still = [&moving] (int px, int py) {
+        for (const auto& r : moving)
+            if (r.contains (px, py))
+                return false;
+        return true;
+    };
     const auto differs = [] (juce::Colour p, juce::Colour q) {
         return std::abs (p.getRed() - q.getRed()) > 12 || std::abs (p.getGreen() - q.getGreen()) > 12
                || std::abs (p.getBlue() - q.getBlue()) > 12 || std::abs (p.getAlpha() - q.getAlpha()) > 12;
     };
-    const auto differing = [&differs] (const juce::Image& x, const juce::Image& y) {
+    const auto differing = [&] (const juce::Image& x, const juce::Image& y, juce::Rectangle<int>* where) {
         if (x.getBounds() != y.getBounds())
             return -1;
-        const juce::Rectangle<int> horizon (388, 778, 760, 186);
         int n = 0;
         for (int py = 0; py < x.getHeight(); ++py)
             for (int px = 0; px < x.getWidth(); ++px)
-                if (! horizon.contains (px, py) && differs (x.getPixelAt (px, py), y.getPixelAt (px, py)))
+                if (still (px, py) && differs (x.getPixelAt (px, py), y.getPixelAt (px, py)))
+                {
                     ++n;
+                    if (where != nullptr)
+                        *where = where->isEmpty() ? juce::Rectangle<int> (px, py, 1, 1) : where->getUnion ({ px, py, 1, 1 });
+                }
         return n;
     };
-    // The skin buttons, found in the open SETTINGS panel as a user finds them on screen.
-    // (no window here, so "on screen" = visible all the way up to the editor)
-    const auto skinButton = [] (juce::Component& root, const juce::String& text) {
-        const auto visibleIn = [&root] (juce::Component* c) {
-            for (; c != nullptr && c != &root; c = c->getParentComponent())
-                if (! c->isVisible())
-                    return false;
-            return c == &root;
-        };
-        juce::Button* found = nullptr;
+    // The theme keys, found in the open SETTINGS panel as a user finds them on screen.
+    const auto themeKeys = [] (juce::Component& root) {
+        sp::KeyGroup* found = nullptr;
         std::function<void (juce::Component&)> walk = [&] (juce::Component& c) {
-            if (auto* btn = dynamic_cast<juce::Button*> (&c); btn != nullptr && btn->getButtonText() == text && visibleIn (btn))
-                found = btn;
+            if (auto* g = dynamic_cast<sp::KeyGroup*> (&c); g != nullptr && g->getItems() == juce::StringArray { "WHITE", "DARK", "NEON" })
+            {
+                bool visible = true;
+                for (auto* up = &c; up != nullptr && up != &root; up = up->getParentComponent())
+                    visible = visible && up->isVisible();
+                if (visible)
+                    found = g;
+            }
             for (auto* child : c.getChildren())
                 walk (*child);
         };
@@ -1903,40 +2140,38 @@ int checkSkins()
         return found;
     };
 
-    pump(); // the editors' first poll (the FX chain lights the units that are on)
-    const auto lightA = shot (*a), lightB = shot (*b);
-    const char* names[] { "LIGHT", "NEON", "IMPERIAL" };
-    for (const int s : { 1, 2, 0 })
+    pump();
+    frames();
+    const auto whiteA = shot (*a), whiteB = shot (*b);
+    const char* names[] { "WHITE", "DARK", "NEON" };
+    for (const int t : { 2, 1, 0 })
     {
-        const juce::String name (names[s]);
-        auto* button = skinButton (*a, name);
-        expect (button != nullptr, "SETTINGS shows the " + name + " button");
-        if (button == nullptr)
+        const juce::String name (names[t]);
+        auto* keys = themeKeys (*a);
+        expect (keys != nullptr, "SETTINGS shows the theme keys");
+        if (keys == nullptr)
             break;
-        button->onClick();
+        const auto at = keys->itemCentre (t);
+        const auto now = juce::Time::getCurrentTime();
+        keys->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, keys, keys, now, at,
+                                           now, 1, false));
         pump();
-        expect (static_cast<int> (augur5::ui::currentSkin()) == s, name + ": the skin is applied");
-        expect (static_cast<int> (augur5::ui::loadSavedSkin()) == s, name + ": the choice is remembered (settings.xml)");
-        expect (skinButton (*a, name) != nullptr && skinButton (*a, name)->getToggleState(),
-                name + ": the rebuilt window still has SETTINGS open, with " + name + " lit");
+        frames();
+        expect (static_cast<int> (sp::themeId()) == t, name + ": the theme is applied");
+        expect (static_cast<int> (sp::loadSavedTheme()) == t, name + ": the choice is remembered (spatial.xml)");
+        expect (a->getCanvas().openPanel() != nullptr && themeKeys (*a) != nullptr && themeKeys (*a)->getSelected() == t,
+                name + ": the window still has SETTINGS open, with " + name + " lit");
+        expect (a->getCanvas().getTab() == 2 && b->getCanvas().getTab() == 4, name + ": both windows keep their tab");
         const auto imgA = shot (*a), imgB = shot (*b);
-        const int dA = differing (imgA, lightA), dB = differing (imgB, lightB);
-        if (s == 0)
+        juce::Rectangle<int> whereA, whereB;
+        const int dA = differing (imgA, whiteA, &whereA), dB = differing (imgB, whiteB, &whereB);
+        if (t == 0)
         {
-            expect (dA == 0 && dB == 0, "back to LIGHT: both windows paint exactly as before (" + juce::String (dA) + " / "
-                                            + juce::String (dB) + " pixels differ)");
-            for (auto [before, after] : { std::pair { &lightA, &imgA }, std::pair { &lightB, &imgB } })
-            {
-                juce::Rectangle<int> where;
-                for (int py = 0; py < after->getHeight(); ++py)
-                    for (int px = 0; px < after->getWidth(); ++px)
-                        if (! juce::Rectangle<int> (388, 778, 760, 186).contains (px, py) && differs (before->getPixelAt (px, py), after->getPixelAt (px, py)))
-                            where = where.isEmpty() ? juce::Rectangle<int> (px, py, 1, 1) : where.getUnion ({ px, py, 1, 1 });
-                if (! where.isEmpty())
-                    std::printf ("    differing area x %d..%d  y %d..%d  (first pixel %s before, %s after)\n", where.getX(), where.getRight(),
-                                 where.getY(), where.getBottom(), before->getPixelAt (where.getX(), where.getY()).toDisplayString (true).toRawUTF8(),
-                                 after->getPixelAt (where.getX(), where.getY()).toDisplayString (true).toRawUTF8());
-            }
+            expect (dA == 0 && dB == 0, "back to WHITE: both windows paint exactly as before (" + juce::String (dA) + " / " + juce::String (dB)
+                                            + " pixels differ)");
+            for (const auto& w : { whereA, whereB })
+                if (! w.isEmpty())
+                    std::printf ("    differing area x %d..%d  y %d..%d\n", w.getX(), w.getRight(), w.getY(), w.getBottom());
         }
         else
             expect (dA > 100000 && dB > 100000, name + ": both open windows repainted (" + juce::String (dA) + " / " + juce::String (dB)
@@ -1948,31 +2183,33 @@ int checkSkins()
         proc->editorBeingDeleted (editor);
         delete editor;
     }
+    sp::reducedMotion = motionBefore;
     if (hadSettings)
         settings.replaceWithData (saved.getData(), saved.getSize());
     else
         settings.deleteFile();
-    std::printf ("%s\n", failures == 0 ? "skins: all checks passed" : "skins: FAILURES");
+    std::printf ("%s\n", failures == 0 ? "themes: all checks passed" : "themes: FAILURES");
     return failures == 0 ? 0 : 1;
 }
 
-// --paint-bench [scale]: how long the editor takes to paint in each skin, at a window scale (default 1.0): the whole
-// window, and the small repaints the 30 Hz timer makes all the time (a knob, the wheels and LEDs, the horizon).
+// --paint-bench [scale]: how long the editor takes to paint in each theme, at a window scale (default 1.0): the whole
+// window, and parts the 30 Hz timer repaints all the time (a knob, the wheels and LEDs, the horizon). Software images
+// (the host's Direct2D is faster; spatial_check --bench and the frame meter measure the real window).
 int paintBench (float scale)
 {
-    const juce::Rectangle<int> regions[] { { 0, 0, 1536, 1024 }, { 620, 170, 60, 60 }, { 70, 790, 300, 140 }, { 388, 778, 760, 186 } };
+    const juce::Rectangle<int> regions[] { { 0, 0, 1536, 1024 }, { 600, 160, 80, 90 }, { 60, 778, 320, 180 }, { 388, 778, 760, 182 } };
     const char* regionNames[] { "whole window", "one knob", "wheels and LEDs", "horizon" };
-    for (int skin = 0; skin < augur5::ui::numSkins; ++skin)
+    for (int theme = 0; theme < sp::numThemes; ++theme)
     {
-        Augur5Editor::previewSkin (skin);
+        sp::SpatialEditor::previewTheme (static_cast<sp::ThemeId> (theme));
         std::unique_ptr<juce::AudioProcessor> base (createPluginFilter());
         base->setPlayConfigDetails (0, 2, 48000.0, 256);
         base->prepareToPlay (48000.0, 256);
-        auto* editor = dynamic_cast<Augur5Editor*> (base->createEditorIfNeeded());
+        auto* editor = dynamic_cast<sp::SpatialEditor*> (base->createEditorIfNeeded());
         editor->setScaleFactor (1.0f);
         editor->setScale (scale);
         juce::Image image (juce::Image::ARGB, editor->getWidth(), editor->getHeight(), true);
-        std::printf ("%-9s", augur5::ui::skinName (static_cast<augur5::ui::Skin> (skin)));
+        std::printf ("%-6s", sp::themeName (static_cast<sp::ThemeId> (theme)));
         {
             const auto start = juce::Time::getHighResolutionTicks();
             juce::Graphics g (image);
@@ -2111,11 +2348,11 @@ int uiLoad (double seconds, float scale, int playMode, int tab)
             }
         });
 
-    auto* editor = dynamic_cast<Augur5Editor*> (base->createEditorIfNeeded());
+    auto* editor = dynamic_cast<sp::SpatialEditor*> (base->createEditorIfNeeded());
     if (scale <= 0.0f) // the size the editor opens at on this screen
         scale = editor->fitScale();
     editor->setScale (scale);
-    editor->showTab (tab);
+    editor->getCanvas().showTab (tab);
     editor->addToDesktop (juce::ComponentPeer::windowHasTitleBar);
     editor->setTopLeftPosition (20, 40);
     editor->setVisible (true);
@@ -2167,6 +2404,8 @@ int main (int argc, char** argv)
         return stereoReport (juce::String::fromUTF8 (argv[2]));
     if (argc >= 3 && std::strcmp (argv[1], "--logo") == 0)
         return exportLogo (juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[2])));
+    if (argc >= 2 && std::strcmp (argv[1], "--augury-flights") == 0)
+        return auguryFlights (argc >= 3 ? juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[2])) : juce::File());
     if (argc >= 2 && std::strcmp (argv[1], "--check-augury") == 0)
         return checkAugury();
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -2190,7 +2429,7 @@ int main (int argc, char** argv)
         return auguryFlight (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]), juce::File::getCurrentWorkingDirectory().getChildFile (argv[3]));
     if (argc >= 2 && std::strcmp (argv[1], "--check-augury-gui") == 0)
         return checkAuguryGui();
-    if (argc >= 2 && std::strcmp (argv[1], "--check-skins") == 0)
+    if (argc >= 2 && (std::strcmp (argv[1], "--check-skins") == 0 || std::strcmp (argv[1], "--check-themes") == 0))
         return checkSkins();
     if (argc >= 2 && std::strcmp (argv[1], "--paint-bench") == 0)
         return paintBench (argc >= 3 ? static_cast<float> (std::atof (argv[2])) : 1.0f);

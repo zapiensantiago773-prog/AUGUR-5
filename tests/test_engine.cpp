@@ -148,6 +148,58 @@ TEST_CASE ("Poly mode never uses more voices than VOICES", "[engine][voices]")
     CHECK (active == 5);
 }
 
+TEST_CASE ("Each sounding voice reports its note for the displays, a silent one -1", "[engine][voices]")
+{
+    auto e = std::make_unique<SynthEngine>();
+    e->prepare (48000.0);
+    SynthParams p;
+    p.voiceCount = 5;
+    e->setParams (p);
+    std::vector<float> l (256), r (256);
+    for (int v = 0; v < SynthEngine::maxVoices; ++v)
+        CHECK (e->getVoiceNote (v) == -1);
+    e->noteOn (60, 1.0f);
+    e->noteOn (67, 1.0f);
+    e->process (l.data(), r.data(), 256);
+    int found60 = 0, found67 = 0, silent = 0;
+    for (int v = 0; v < SynthEngine::maxVoices; ++v)
+    {
+        const int n = e->getVoiceNote (v);
+        found60 += n == 60 ? 1 : 0;
+        found67 += n == 67 ? 1 : 0;
+        silent += n == -1 ? 1 : 0;
+    }
+    CHECK (found60 == 1);
+    CHECK (found67 == 1);
+    CHECK (silent == SynthEngine::maxVoices - 2);
+}
+
+TEST_CASE ("The arpeggiator reports each step it plays and LFO 2 its phase, for the displays", "[engine][arp]")
+{
+    auto e = std::make_unique<SynthEngine>();
+    e->prepare (48000.0);
+    SynthParams p;
+    p.arpOn = true;
+    p.arpRate = 5; // 1/16: at 120 BPM a step every 125 ms
+    p.lfo2Rate = 2.0f;
+    e->setParams (p);
+    e->setTransport (120.0, false, 0.0);
+    CHECK (e->getArpStep().note == -1);
+    std::vector<float> l (480), r (480);
+    e->process (l.data(), r.data(), 480);
+    e->noteOn (64, 0.8f);
+    for (int block = 0; block < 100; ++block) // one second
+        e->process (l.data(), r.data(), 480);
+    const auto step = e->getArpStep();
+    CHECK (step.note == 64);
+    CHECK (step.count >= 7u);
+    CHECK (step.count <= 9u);
+    // LFO 2 at 2 Hz: 1.01 s in, its phase has turned about twice (0.02 past a whole cycle).
+    CHECK (e->getLfo2Phase() >= 0.0f);
+    CHECK (e->getLfo2Phase() < 1.0f);
+    CHECK (std::abs (e->getLfo2Phase() - 0.02f) < 0.02f);
+}
+
 TEST_CASE ("Sustain pedal holds released notes until it is lifted", "[engine][midi]")
 {
     auto e = std::make_unique<SynthEngine>();

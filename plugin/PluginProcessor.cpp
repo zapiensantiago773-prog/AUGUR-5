@@ -1,6 +1,6 @@
 #include "PluginProcessor.h"
 #include "Util/MidiValues.h"
-#include "PluginEditor.h"
+#include "spatial/SpatialEditor.h"
 #include "LegacyEffects.h"
 #include "Parameters.h"
 
@@ -483,7 +483,7 @@ void Augur5Processor::warmUpEngine()
 
 juce::AudioProcessorEditor* Augur5Processor::createEditor()
 {
-    return new Augur5Editor (*this);
+    return new augur5::spatial::SpatialEditor (*this);
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

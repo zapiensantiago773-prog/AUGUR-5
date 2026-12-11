@@ -15,6 +15,13 @@ namespace augur5
 //  * MORPH: four sounds captured into the corners of an XY field. Moving the point blends them: continuous
 //    parameters by bilinear weights in their normalised (skewed) range, so a cutoff glides in octaves, not Hz;
 //    switches and choices follow the corner with the largest weight. Empty corners drop out of the blend.
+//    Modules whose settings matter only while they act (an effect, FUZZ, the old delay and POLY-MOD while switched
+//    on; an oscillator or the sub while heard; a matrix slot with an amount) take their settings only from the
+//    corners where they act, and their level (MIX, mixer level, amount) fades to zero toward the corners where they
+//    do not: an effect fades in with its own settings instead of borrowing a silent corner's. Where two corners that
+//    both use a module disagree on one of its switches, the module's level goes through zero at the very point the
+//    switch flips, so a change of wave, octave, type or mode is never heard as a jump. The two oscillators flip at
+//    40 % and 60 % of the way, so one of them always sounds (D-066).
 //    The voice structure (VOICES, UNISON, POLY / DUO, ARP, LATCH) is not flown: switching it re-assigns the voices
 //    and would cut the notes being held. It stays as played; RECALL (a whole new sound) applies the corner's.
 //  * The point is two parameters, MORPH X and MORPH Y, so a host can automate the flight and a MIDI controller can
@@ -116,6 +123,22 @@ private:
     };
     static int groupOf (const juce::String& id);
     static std::array<float, numCorners> weightsAt (float x, float y, const std::array<bool, numCorners>& filled) noexcept;
+    // A module whose settings matter only while it acts (see MORPH above).
+    struct Test
+    {
+        int index = -1; // a morphable parameter
+        int kind = 0;   // 0: a level above zero, 1: a switch on, 2: a bipolar amount away from zero
+    };
+    struct Module
+    {
+        std::array<Test, 5> activeIf {};       // any of these: the module acts in that sound
+        std::array<int, 2> levels { -1, -1 };  // what fades (effect MIX, mixer level, matrix amount)
+        std::vector<int> discreteSettings;     // its switches and choices (a disagreement takes the level through zero)
+        float flipAt = 0.5f;                   // where between two corners its switches flip (the oscillators apart)
+    };
+    static constexpr int maxModules = 24;
+    static bool isActive (const Module& m, const float* values) noexcept;
+    void buildModules();
     // The blend at (x, y), normalised, into out (one per morphable parameter; voice structure left untouched).
     void blendInto (float x, float y, const std::array<bool, numCorners>& filled, const float* const* values, float* out) const noexcept;
     void setNormalised (size_t index, float v, bool gesture);
@@ -128,6 +151,9 @@ private:
     juce::AudioProcessorValueTreeState& state;
     std::vector<juce::RangedAudioParameter*> params; // morphable parameters (sound, not instrument settings)
     std::vector<bool> discrete, structure;
+    std::vector<Module> modules;
+    std::vector<int> moduleOf; // per morphable parameter: its module, or -1
+    std::vector<int> roleOf;   // 0: one of the module's settings, 1: its on switch, 2: its level
     std::array<Corner, numCorners> corners;
     juce::RangedAudioParameter *xParam = nullptr, *yParam = nullptr;
     std::atomic<float> *xRaw = nullptr, *yRaw = nullptr;
