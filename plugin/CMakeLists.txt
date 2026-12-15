@@ -25,6 +25,18 @@ juce_add_plugin(Augur5
     COPY_PLUGIN_AFTER_BUILD FALSE
 )
 
+# JUCE writes the Windows resource file (the version Explorer and installers show) only when it is missing: when the
+# configured version is not the one in it, remove it so the next build writes it again (1.8.0 shipped as 1.7.0 in the
+# file properties before this, D-069).
+set(AUGUR_RC_FILE "${CMAKE_CURRENT_BINARY_DIR}/Augur5_artefacts/JuceLibraryCode/Augur5_resources.rc")
+if(EXISTS "${AUGUR_RC_FILE}")
+    file(READ "${AUGUR_RC_FILE}" AUGUR_RC_TEXT)
+    string(FIND "${AUGUR_RC_TEXT}" "\"FileVersion\",  \"${PROJECT_VERSION}\\0\"" AUGUR_RC_MATCH)
+    if(AUGUR_RC_MATCH EQUAL -1)
+        file(REMOVE "${AUGUR_RC_FILE}")
+    endif()
+endif()
+
 # Embedded OFL fonts (licenses next to the files).
 juce_add_binary_data(AugurBinary
     HEADER_NAME AugurBinary.h

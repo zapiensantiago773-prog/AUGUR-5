@@ -1254,3 +1254,4 @@ Pedido del usuario: "revisa que todo funcione bien en AUGUR, si los osciladores 
   - "A + B" pedía +1.5 dB cuando dos sierras en fase opuesta suman 0 dB.
   - "Grave fuera de fase" usaba la correlación en lugar de la pérdida en mono.
 - **Sin cambios en el instrumento:** no apareció ningún defecto.
+- **Versión en las propiedades del archivo** (añadido el 2026-12-15): los binarios del primer instalador 1.8.0 decían 1.7.0 en las propiedades de Windows, aunque el plugin informaba 1.8.0 a los DAW (`JucePlugin_VersionString`). Causa: JUCE genera `Augur5_resources.rc` solo cuando falta, y ese archivo depende del ícono, no de la versión. Ahora `plugin/CMakeLists.txt` lo borra al configurar si su versión no es la del proyecto. Se recompiló, pluginval pasó de nuevo y se reemplazó el instalador del Escritorio y de `Desktop\tonal`.
