@@ -1290,3 +1290,10 @@ En cada camino compara los 223 parámetros, el nombre del preset, el orden de lo
   - `readme.txt`, la guía rápida, la bienvenida de macOS, su README y las notas de 1.8.0 lo dicen.
 - **Escritorio:** `Desktop/AUGUR-5` con el instalador, las notas y `Packs de presets` (SUN ATLAS, Anthology Vol.1, AUSPICE y AUGURY Scenes, los zips de `packs/dist`, iguales a los de `Desktop/tonal`).
 - **MANTIS-37 y PYTHIA 32:** la tarea del rediseño quedó en `TAREA_REDISENO_DESDE_AUGUR/TAREA.md` de cada proyecto. Contiene las condiciones del usuario, qué leer de AUGUR, qué hacer y las reglas medidas aquí. No se tocó nada más de esos proyectos.
+- **MANTIS-37 y PYTHIA 32, segunda tarea** (a pedido: "exactamente con lo mismo que terminaste, asígnale las tareas"). Quedó en `TAREA_SESIONES_INSTALADOR_DESDE_AUGUR/TAREA.md` de cada proyecto y cubre:
+  - las sesiones y racks de Ableton: el aviso del estado fuera de los parámetros, el sonido cargado desde el silencio, la rotación de voces y `host_check` con los `.als` del usuario;
+  - el instalador solo con el plugin en Windows, macOS, Linux y la versión portable;
+  - la carpeta del producto en el Escritorio con sus packs;
+  - la revisión de perillas, osciladores y fase de D-070, con sus errores de medición.
+
+  La tarea dice lo que cada proyecto ya tiene: `host_check`, `--wiring`, la instalación de packs y, en MANTIS, el arreglo de la cola.
