@@ -65,7 +65,7 @@ public:
     // been switched on for a while), so even the first note carries no DC step. Not for the audio thread
     // while it is running: call after prepare(), or with processing suspended.
     void warmUp() noexcept;
-    void clearTails() noexcept; // the effects' tails (a new sound must not inherit the last one's echoes)
+    void clearTails() noexcept; // the effects' tails, and released voices (a new sound inherits neither)
     // A new sound fades in (6 ms, raised cosine) on the voices' bus, ahead of FUZZ, the decimators and the effects.
     void beginFadeIn() noexcept { fadeInPos = 0.0f; }
 

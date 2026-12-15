@@ -109,12 +109,26 @@ private:
     augur5::PresetManager presets;
     augur5::AuguryModel augury;
     // MORPH X / Y moved by the host or a controller: the blend goes into the parameters ~10 times a second.
+    // The state that is not a parameter (the rack order, the AUGURY scene, the preset's name). When it changes, the
+    // host is told the plugin state changed (VST3 setDirty): hosts that keep a plugin's state until they are told
+    // otherwise (Ableton Live saving a set or an Instrument Rack) then save the new one (D-071). A restored session
+    // or rack is not a change: it is remembered as seen.
+    void noticeStateOutsideParameters();
+    void rememberStateOutsideParameters();
+    int seenAuguryRevision = -1;
+    juce::String seenFxOrder, seenPresetName;
+    juce::CriticalSection seenLock; // a host may restore a session from another thread than the timer's
+
     struct MorphMirror final : juce::Timer
     {
-        explicit MorphMirror (augur5::AuguryModel& m) : model (m) {}
-        void timerCallback() override { model.mirror(); }
-        augur5::AuguryModel& model;
-    } morphMirror { augury };
+        explicit MorphMirror (Augur5Processor& p) : owner (p) {}
+        void timerCallback() override
+        {
+            owner.augury.mirror();
+            owner.noticeStateOutsideParameters();
+        }
+        Augur5Processor& owner;
+    } morphMirror { *this };
     augur5::AudioTap audioTap;
     augur5::UiMidiQueue uiMidi;
     std::array<std::atomic<int>, 8> fxOrder;

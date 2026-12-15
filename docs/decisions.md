@@ -1255,3 +1255,38 @@ Pedido del usuario: "revisa que todo funcione bien en AUGUR, si los osciladores 
   - "Grave fuera de fase" usaba la correlación en lugar de la pérdida en mono.
 - **Sin cambios en el instrumento:** no apareció ningún defecto.
 - **Versión en las propiedades del archivo** (añadido el 2026-12-15): los binarios del primer instalador 1.8.0 decían 1.7.0 en las propiedades de Windows, aunque el plugin informaba 1.8.0 a los DAW (`JucePlugin_VersionString`). Causa: JUCE genera `Augur5_resources.rc` solo cuando falta, y ese archivo depende del ícono, no de la versión. Ahora `plugin/CMakeLists.txt` lo borra al configurar si su versión no es la del proyecto. Se recompiló, pluginval pasó de nuevo y se reemplazó el instalador del Escritorio y de `Desktop\tonal`.
+
+## D-071 · Sesiones y racks de Ableton, instalador solo con el plugin (2026-12-15)
+Pedidos del usuario:
+- "en Ableton, cuando guardas desde Instrument Rack un sonido, parece que no guarda el preset del AUGUR; revisa solo eso";
+- el instalador "profesional": solo el plugin, y los packs aparte "por si ya entran a la venta";
+- una carpeta de AUGUR-5 en el Escritorio con los packs;
+- la instrucción del rediseño para MANTIS-37 y PYTHIA 32.
+
+**Medición: `augur_host_check <AUGUR-5.vst3> [estado.bin]`** (adaptado del de MANTIS-37). Carga el VST3 real con el hosting VST3 de JUCE, como un DAW, y prueba tres caminos:
+- guardar la sesión;
+- cerrar y reabrir: una instancia nueva recibe el estado antes de `prepareToPlay`, como un set reabierto o un rack soltado en una pista;
+- restaurar sobre una instancia que ya suena.
+
+En cada camino compara los 223 parámetros, el nombre del preset, el orden de los efectos, la escena de AUGURY y el sonido. `estado.bin` es el `<ProcessorState>` que Live guarda en un `.als` o `.adg` (gzip). Se probó con el único proyecto de Live del usuario que usa AUGUR (`Desktop/mantis Project/TONAL.als`, "Distant Section", guardado con 1.5.0), en solo lectura. No había racks `.adg` con AUGUR.
+
+**Lo que se encontró:**
+1. **Nombre, parámetros, orden de efectos y escena: siempre volvieron bien.** El estado guardado estaba completo.
+2. **AUGUR nunca avisaba al host del estado que no son perillas** (el preset elegido, el orden de los efectos, la escena de AUGURY). JUCE traduce ese aviso a `setDirty` de VST3, y Live lo usa para saber que el estado de un plugin cambió. Ahora el temporizador de 10 Hz del procesador compara esos tres datos y avisa cuando cambian (`noticeStateOutsideParameters`). Restaurar una sesión o un rack no cuenta como cambio: abrir un proyecto no lo marca como modificado. Live no se puede correr desde aquí; es el mecanismo que JUCE prevé para eso.
+3. **Un sonido restaurado justo después de soltar una nota arrancaba desde la cola anterior.**
+   - Con "Distant Section" (ataque de 1 s, release de 4 s), la instancia que ya sonaba quedaba 5 dB por encima de la reabierta (rms 0.98 contra 0.56).
+   - Es lo que se oye al soltar un rack o elegir un preset en una pista que acaba de sonar: la primera nota no suena como el sonido guardado.
+   - Ahora `SynthEngine::clearTails`, que corre en silencio durante el cambio de sonido, devuelve a reposo las voces cuya tecla está suelta. Las notas pulsadas (tecla o pedal) siguen sonando.
+   - Test: "A sound changed right after a released note starts from silence; a held note keeps sounding".
+4. **La rotación de voces seguía desde donde quedó.**
+   - Cada voz tiene su variación analógica (ANALOG AGE), así que el mismo acorde caía en otras voces y medía 1.4 dB distinto.
+   - Con ANALOG AGE en 0 la diferencia era de 0.41 dB, lo que confirmó la causa.
+   - Ahora, si no suena nada tras el cambio, la rotación vuelve a la primera voz.
+- **Resultado:** el estado real de Live restaurado sobre una instancia que sonaba queda a −0.25 dB de la reabierta (PASS, criterio 0.5 dB). La sesión hecha en el plugin (valores al azar, un nombre y otro orden de efectos) vuelve con todo igual.
+- **Instalador profesional** (Windows y macOS):
+  - instala solo el plug-in: VST3 y aplicación en Windows; VST3, AU y aplicación en macOS;
+  - SUN ATLAS sale de los instaladores: los packs son productos aparte y se instalan desde el plug-in (SETTINGS › INSTALL PACK);
+  - el instalador de Windows ya no borra ni toca la carpeta de una librería instalada antes;
+  - `readme.txt`, la guía rápida, la bienvenida de macOS, su README y las notas de 1.8.0 lo dicen.
+- **Escritorio:** `Desktop/AUGUR-5` con el instalador, las notas y `Packs de presets` (SUN ATLAS, Anthology Vol.1, AUSPICE y AUGURY Scenes, los zips de `packs/dist`, iguales a los de `Desktop/tonal`).
+- **MANTIS-37 y PYTHIA 32:** la tarea del rediseño quedó en `TAREA_REDISENO_DESDE_AUGUR/TAREA.md` de cada proyecto. Contiene las condiciones del usuario, qué leer de AUGUR, qué hacer y las reglas medidas aquí. No se tocó nada más de esos proyectos.

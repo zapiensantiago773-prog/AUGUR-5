@@ -443,6 +443,21 @@ void SynthEngine::clearTails() noexcept
     dcL = dcR = 0.0f;
     voiceBass.reset();
     outputStageFresh = true;
+    // Voices whose key is up, their release still ringing: the fade has silenced them already. They rest, so the new
+    // sound's next note starts from silence and not from the old tail (a slow attack would otherwise start halfway
+    // up, several dB too loud: a rack or preset loaded on a track that has just played, D-071). Notes still held,
+    // by a key or the pedal, keep sounding through the change.
+    bool anySounding = false;
+    for (auto& v : voices)
+    {
+        if (v.isActive() && ! v.isHeld())
+            v.reset();
+        anySounding = anySounding || v.isActive();
+    }
+    // Nothing held: the new sound's first notes take the voices a freshly opened instance would (each voice has its
+    // own analog variation), so a rack or preset loaded on a track that has played sounds as the reopened project.
+    if (! anySounding)
+        nextVoice = 0;
 }
 
 void SynthEngine::monoTrigger (int note, float velocity, bool retrigger) noexcept

@@ -25,6 +25,7 @@ Augur5Processor::Augur5Processor()
     presets.soundChange = [this] (const std::function<void()>& apply) { changeSound (apply); };
     augury.soundChange = [this] (const std::function<void()>& apply) { changeSound (apply); };
     augury.setBindingSlots ([this] (const juce::String& id) { return binding.slotOf (id); });
+    rememberStateOutsideParameters();
     morphMirror.startTimerHz (10);
     undoManager.clearUndoHistory();
     qualityParam = parameters.getRawParameterValue (augur5::params::quality);
@@ -463,9 +464,32 @@ void Augur5Processor::restoreState (const void* data, int sizeInBytes)
             presets.setCurrentName (tree.getProperty ("presetName", "Init").toString());
             uiScale = static_cast<float> (tree.getProperty ("uiScale", 0.75));
             undoManager.clearUndoHistory();
+            rememberStateOutsideParameters(); // the host's own state: nothing for it to save
             warmUpEngine();
         }
     }
+}
+
+void Augur5Processor::rememberStateOutsideParameters()
+{
+    const juce::ScopedLock sl (seenLock);
+    seenAuguryRevision = augury.getRevision();
+    seenFxOrder = fxOrderToString();
+    seenPresetName = presets.getCurrentName();
+}
+
+void Augur5Processor::noticeStateOutsideParameters()
+{
+    const int revision = augury.getRevision();
+    const auto order = fxOrderToString();
+    const auto name = presets.getCurrentName();
+    {
+        const juce::ScopedLock sl (seenLock);
+        if (revision == seenAuguryRevision && order == seenFxOrder && name == seenPresetName)
+            return;
+    }
+    rememberStateOutsideParameters();
+    updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
 void Augur5Processor::warmUpEngine()

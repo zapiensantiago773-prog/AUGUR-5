@@ -603,6 +603,53 @@ TEST_CASE ("Oscillator octave switches move the pitch by whole octaves", "[engin
     }
 }
 
+TEST_CASE ("A sound changed right after a released note starts from silence; a held note keeps sounding", "[engine][presets]")
+{
+    // A fast sound plays a note and lets it go; a slow-attack pad with a long release is loaded at once (the
+    // processor's sound change: settings, warm-up, tails cleared). Its first note must rise as on a fresh engine,
+    // not from the first sound's tail.
+    SynthParams fast, slow;
+    fast.aenvA = 0.002f;
+    fast.aenvR = 3.0f;
+    slow.aenvA = 1.0f;
+    slow.aenvR = 4.0f;
+    const auto firstHalfSecond = [] (const SynthParams* before, const SynthParams& after, bool hold) {
+        auto e = std::make_unique<SynthEngine>();
+        e->prepare (48000.0);
+        std::vector<float> l (24000), r (24000);
+        if (before != nullptr)
+        {
+            e->setParams (*before);
+            e->warmUp();
+            e->noteOn (48, 1.0f);
+            e->process (l.data(), r.data(), 9600);
+            if (! hold)
+                e->noteOff (48);
+            e->process (l.data(), r.data(), 480);
+        }
+        e->setParams (after);
+        e->warmUp();
+        e->clearTails();
+        if (hold) // the held note sounds on through the change
+        {
+            e->process (l.data(), r.data(), 4800);
+            double held = 0.0;
+            for (int i = 0; i < 4800; ++i)
+                held += static_cast<double> (l[static_cast<size_t> (i)]) * l[static_cast<size_t> (i)];
+            return held;
+        }
+        e->noteOn (55, 1.0f);
+        e->process (l.data(), r.data(), 24000);
+        double sum = 0.0;
+        for (float v : l)
+            sum += static_cast<double> (v) * v;
+        return sum;
+    };
+    const double fresh = firstHalfSecond (nullptr, slow, false), afterTail = firstHalfSecond (&fast, slow, false);
+    CHECK (10.0 * std::log10 (afterTail / fresh) < 0.5);
+    CHECK (firstHalfSecond (&fast, slow, true) > 1.0e-3); // a held key is not cut
+}
+
 TEST_CASE ("After warm-up a new sound plays at its own level from the first sample", "[engine][presets]")
 {
     // Load "sound A" (loud), warm up, then "sound B" (quiet) + warm up: the first note of B must not

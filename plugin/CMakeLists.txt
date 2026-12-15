@@ -164,3 +164,18 @@ target_link_libraries(augur_spatial_check PRIVATE
 if(MSVC)
     target_compile_options(augur_spatial_check PRIVATE /utf-8)
 endif()
+
+# The DAW session check: loads the built AUGUR-5.vst3 through JUCE's VST3 hosting, saves, closes, reopens and restores
+# into a running instance (tools/host_check, D-071). Run it after building Augur5_VST3.
+juce_add_console_app(augur_host_check PRODUCT_NAME "augur_host_check")
+target_sources(augur_host_check PRIVATE ${CMAKE_SOURCE_DIR}/tools/host_check/main.cpp)
+target_compile_definitions(augur_host_check PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+)
+target_link_libraries(augur_host_check PRIVATE
+    juce::juce_audio_processors
+    juce::juce_recommended_config_flags
+)
