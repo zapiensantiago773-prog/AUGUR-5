@@ -186,6 +186,27 @@ struct PixelCache
 // A picture's area averaged down (premultiplied, no shimmer) or resampled up to width x height: a software image.
 juce::Image areaScaled (const juce::Image& source, juce::Rectangle<int> area, int width, int height);
 
+// The modelled keys, section plates, screws and fader caps (KnobArt.h, pictures by augur_knob_lab parts), fitted to
+// each size drawn in the current theme. Message thread; each user holds a juce::SharedResourcePointer to it, so the
+// pictures go with the last canvas.
+class ModelArt
+{
+public:
+    // A key in its cut-out, `width` x `height` interface pixels (its outline inset by keyMargin), up or pressed down.
+    juce::Image key (bool down, int width, int height, float scale);
+    // A plate, `width` x `height` pixels at the display's density (its top face, plateMargin round it and the room for
+    // its front face): a software picture, made for each call (the canvas keeps what it draws).
+    juce::Image plate (int width, int height, float scale);
+    // A screw head, screwPicture interface pixels across; `turn` picks one of its turns.
+    juce::Image screw (int turn, float scale);
+    // A fader's cap, faderPicture interface pixels across, centred on its footprint.
+    juce::Image fader (float scale);
+
+private:
+    const juce::Image& source (const char* kind); // decoded, in the current theme
+    std::map<juce::String, juce::Image> decoded, fitted;
+};
+
 //==============================================================================
 // Motion (emilkowalski/skills, "animate" and "apple-design"): springs for anything the hand can interrupt (they
 // retarget from the current value), 100-300 ms for UI feedback.

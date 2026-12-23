@@ -182,13 +182,20 @@ private:
     ParamLink link;
     int onStep = 1;
     Spring light, press, hover;
+    void paintKey (juce::Graphics& g);
+    // The key at rest, drawn again when its light changes (a key repainted under a moving neighbour is one picture).
+    PixelCache still;
+    float stillLight = -1.0f;
 };
 
-// Draws a lit or unlit key face (shared by keys, groups and the tab bar).
-void drawKeyFace (juce::Graphics& g, juce::Rectangle<float> r, float corner, juce::Colour accent, float light, float press, float hover);
+// Draws a modelled key (KnobArt.h) in its cut-out, `r` its outline: up, or down while pressed or lit; lit, its top
+// glows in the section colour from inside (nothing spills off it). Returns its top face, where the legend goes.
+// Shared by keys, groups, the tab bar and the FX units.
+juce::Rectangle<float> drawKeyFace (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour accent, float light, float press, float hover);
 
 //==============================================================================
-// One of several, in a recessed track: the light slides to the chosen one. Bound to a choice parameter.
+// One of several, a row of keys in a recessed track: the chosen one down and lit, the light handed on as the choice
+// slides. Bound to a choice parameter.
 class KeyGroup final : public juce::Component, public Animated
 {
 public:

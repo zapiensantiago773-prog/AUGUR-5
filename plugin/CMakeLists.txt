@@ -62,6 +62,18 @@ juce_add_binary_data(AugurBinary
         resources/knobs/knob_skirt_white.png
         resources/knobs/knob_skirt_dark.png
         resources/knobs/knob_skirt_neon.png
+        resources/knobs/key_white.png          # the keys, section plates, screws and fader caps (augur_knob_lab parts)
+        resources/knobs/key_dark.png
+        resources/knobs/key_neon.png
+        resources/knobs/plate_white.png
+        resources/knobs/plate_dark.png
+        resources/knobs/plate_neon.png
+        resources/knobs/screw_white.png
+        resources/knobs/screw_dark.png
+        resources/knobs/screw_neon.png
+        resources/knobs/fader_white.png
+        resources/knobs/fader_dark.png
+        resources/knobs/fader_neon.png
 )
 
 # The processor, and the interface in plugin/spatial (WHITE, DARK and NEON themes; D-065).

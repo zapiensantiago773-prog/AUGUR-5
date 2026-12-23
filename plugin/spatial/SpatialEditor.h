@@ -70,6 +70,7 @@ private:
     }
 
     juce::SharedResourcePointer<SharedImages> sharedImages; // first: released after every control that draws with it
+    juce::SharedResourcePointer<ModelArt> modelArt; // the modelled keys, plates and caps, kept while the canvas is open
     Augur5Processor& proc;
     APVTS& state;
     LiveState live;

@@ -1,6 +1,7 @@
 #include "Look.h"
 
 #include "AugurBinary.h"
+#include "KnobArt.h"
 
 #include <cmath>
 #include <map>
@@ -562,11 +563,39 @@ void drawSoftShadow (juce::Graphics& g, juce::Rectangle<float> r, float corner, 
 void drawSlab (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& title, juce::Colour accent, float stripRight)
 {
     const auto& t = theme();
-    constexpr float corner = 16.0f;
-    drawSoftShadow (g, r, corner, 0.07f, 10.0f, 18.0f);
-    drawSoftShadow (g, r, corner, 0.07f, 1.5f, 2.5f);
-    g.setGradientFill (juce::ColourGradient (t.slabTop, 0.0f, r.getY(), t.slabBottom, 0.0f, r.getBottom(), false));
-    g.fillRoundedRectangle (r, corner);
+    constexpr float corner = knobart::plateCorner;
+    const float front = knobart::plateFront();
+    drawSoftShadow (g, r.withBottom (r.getBottom() + front), corner, 0.07f, 10.0f, 18.0f); // the plate stands off the desk
+    // The plate, modelled (KnobArt.h): drawn pixel for pixel at the display's density, its front face under it.
+    juce::SharedResourcePointer<ModelArt> art;
+    const float scale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    const auto area = r.expanded (knobart::plateMargin).withTrimmedBottom (-knobart::plateFrontRoom);
+    const int left = juce::roundToInt (area.getX() * scale), top = juce::roundToInt (area.getY() * scale);
+    const auto picture = art->plate (juce::roundToInt (area.getRight() * scale) - left, juce::roundToInt (area.getBottom() * scale) - top, scale);
+    if (picture.isValid())
+    {
+        g.setOpacity (1.0f);
+        g.drawImageTransformed (picture, juce::AffineTransform::translation (static_cast<float> (left), static_cast<float> (top)).scaled (1.0f / scale));
+    }
+    else
+    {
+        g.setColour (t.slabTop);
+        g.fillRoundedRectangle (r, corner);
+    }
+    {
+        // Over the top face: the light high on it, falling off downward (the plate's colour to slabBottom).
+        juce::Graphics::ScopedSaveState s (g);
+        juce::Path face;
+        face.addRoundedRectangle (r, corner);
+        g.reduceClipRegion (face);
+        const float fall = juce::jlimit (0.0f, 0.8f, 1.0f - t.slabBottom.getBrightness() / juce::jmax (0.01f, t.slabTop.getBrightness()));
+        g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.0f), 0.0f, r.getY() + r.getHeight() * 0.25f,
+                                                 juce::Colours::black.withAlpha (fall), 0.0f, r.getBottom(), false));
+        g.fillRect (r);
+        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (t.dark ? 0.04f : 0.3f), r.getCentreX(), r.getY(),
+                                                 juce::Colours::white.withAlpha (0.0f), r.getCentreX(), r.getY() + juce::jmin (140.0f, r.getHeight() * 0.6f), false));
+        g.fillRect (r);
+    }
     if (t.neon)
     {
         // A tube of light all round the section: a wide faint bloom, a brighter halo, the tube, its white-hot core
@@ -584,17 +613,16 @@ void drawSlab (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& 
                                                  r.getY() + corner * 2.0f, false));
         g.drawRoundedRectangle (tube, corner, 0.6f);
     }
-    else
+    // A screw in each corner, each turned its own way.
+    g.setOpacity (1.0f);
+    for (int k = 0; k < 4; ++k)
     {
-        {
-            // The rim catches the light along the top edge.
-            juce::Graphics::ScopedSaveState s (g);
-            g.reduceClipRegion (r.withHeight (corner * 2.2f).toNearestInt());
-            g.setGradientFill (juce::ColourGradient (t.slabRim, 0.0f, r.getY(), t.slabRim.withAlpha (0.0f), 0.0f, r.getY() + corner * 2.2f, false));
-            g.drawRoundedRectangle (r.reduced (1.0f), corner - 1.0f, 1.4f);
-        }
-        g.setColour (t.slabEdge);
-        g.drawRoundedRectangle (r.reduced (0.5f), corner, 1.0f);
+        const float in = knobart::screwInset, half = 0.5f * knobart::screwPicture;
+        const juce::Point<float> at (k % 2 == 0 ? r.getX() + in : r.getRight() - in, k < 2 ? r.getY() + in : r.getBottom() - in);
+        const int turn = (juce::roundToInt (at.x * 7.0f + at.y * 13.0f) % knobart::screwFrames + knobart::screwFrames) % knobart::screwFrames;
+        const auto head = art->screw (turn, scale);
+        if (head.isValid())
+            g.drawImageTransformed (head, juce::AffineTransform::scale (1.0f / scale).translated (at.x - half, at.y - half));
     }
     if (recording)
         areaLog().push_back ({ "section " + (title.isEmpty() ? juce::String ("strip") : title), r + scopeOffset, 12.0f });
@@ -803,6 +831,115 @@ juce::Image areaScaled (const juce::Image& source, juce::Rectangle<int> area, in
             reinterpret_cast<juce::PixelARGB*> (result.getPixelPointer (x, y))->setARGB (byte (sum[0]), byte (sum[1]), byte (sum[2]), byte (sum[3]));
         }
     return out;
+}
+
+namespace
+{
+// A picture's area fitted to width x height by repeating its row cutY and its column cutX (or leaving out rows and
+// columns round them): the modelled corners and edges keep their shape, the uniform middle takes the size.
+juce::Image stretched (const juce::Image& source, juce::Rectangle<int> area, int cutX, int cutY, int width, int height)
+{
+    const auto map = [] (int i, int n, int cut, int size) {
+        if (size >= n)
+            return i < cut ? i : (i < cut + size - n ? cut : i - (size - n));
+        const int k = n - size, h0 = juce::jmax (0, cut - k / 2);
+        return i < h0 ? i : juce::jmin (n - 1, i + k);
+    };
+    juce::Image out (juce::Image::ARGB, juce::jmax (1, width), juce::jmax (1, height), false, juce::SoftwareImageType());
+    const juce::Image::BitmapData in (source, juce::Image::BitmapData::readOnly);
+    juce::Image::BitmapData to (out, juce::Image::BitmapData::writeOnly);
+    std::vector<int> columns (static_cast<size_t> (out.getWidth()));
+    for (int x = 0; x < out.getWidth(); ++x)
+        columns[static_cast<size_t> (x)] = area.getX() + map (x, area.getWidth(), cutX, out.getWidth());
+    for (int y = 0; y < out.getHeight(); ++y)
+    {
+        const int sy = area.getY() + map (y, area.getHeight(), cutY, out.getHeight());
+        const auto* line = reinterpret_cast<const juce::uint32*> (in.getLinePointer (sy));
+        auto* dest = reinterpret_cast<juce::uint32*> (to.getLinePointer (y));
+        for (int x = 0; x < out.getWidth(); ++x)
+            dest[x] = line[columns[static_cast<size_t> (x)]];
+    }
+    return out;
+}
+
+juce::String sizeKey (const char* kind, int a, int b, int c, float scale)
+{
+    return juce::String (kind) + " " + themeName (themeId()) + " " + juce::String (a) + " " + juce::String (b) + " " + juce::String (c) + " "
+           + juce::String (scale, 3);
+}
+} // namespace
+
+const juce::Image& ModelArt::source (const char* kind)
+{
+    const auto name = juce::String (kind) + "_" + juce::String (themeName (themeId())).toLowerCase() + "_png";
+    auto& image = decoded[name];
+    if (! image.isValid())
+    {
+        int size = 0;
+        if (const auto* data = AugurBinary::getNamedResource (name.toRawUTF8(), size); data != nullptr)
+            image = juce::SoftwareImageType().convert (juce::ImageFileFormat::loadFrom (data, static_cast<size_t> (size)).convertedToFormat (juce::Image::ARGB));
+    }
+    return image;
+}
+
+juce::Image ModelArt::key (bool down, int width, int height, float scale)
+{
+    const auto id = sizeKey ("key", down ? 1 : 0, width, height, scale);
+    if (auto found = fitted.find (id); found != fitted.end())
+        return found->second;
+    const auto& pictures = source ("key");
+    if (! pictures.isValid())
+        return {};
+    // Fitted at the pictures' own density, then brought to the display's.
+    const int side = pictures.getHeight(), ps = knobart::pictureScale;
+    const auto big = stretched (pictures, { down ? side : 0, 0, side, side }, side / 2, juce::roundToInt (knobart::keyCutRow() * static_cast<float> (ps)),
+                                width * ps, height * ps);
+    auto image = juce::NativeImageType().convert (
+        areaScaled (big, big.getBounds(), juce::roundToInt (static_cast<float> (width) * scale), juce::roundToInt (static_cast<float> (height) * scale)));
+    return fitted.emplace (id, image).first->second;
+}
+
+juce::Image ModelArt::plate (int width, int height, float scale)
+{
+    const auto id = sizeKey ("plate", 0, 0, 0, scale);
+    auto found = fitted.find (id);
+    if (found == fitted.end())
+    {
+        const auto& picture = source ("plate");
+        if (! picture.isValid())
+            return {};
+        const float k = scale / static_cast<float> (knobart::pictureScale);
+        found = fitted.emplace (id, areaScaled (picture, picture.getBounds(), juce::roundToInt (static_cast<float> (picture.getWidth()) * k),
+                                                juce::roundToInt (static_cast<float> (picture.getHeight()) * k)))
+                    .first;
+    }
+    const auto& small = found->second;
+    return stretched (small, small.getBounds(), small.getWidth() / 2, juce::roundToInt (knobart::plateCutRow() * scale), width, height);
+}
+
+juce::Image ModelArt::screw (int turn, float scale)
+{
+    turn = juce::jlimit (0, knobart::screwFrames - 1, turn);
+    const auto id = sizeKey ("screw", turn, 0, 0, scale);
+    if (auto found = fitted.find (id); found != fitted.end())
+        return found->second;
+    const auto& strip = source ("screw");
+    if (! strip.isValid())
+        return {};
+    const int side = strip.getHeight(), px = juce::roundToInt (knobart::screwPicture * scale);
+    return fitted.emplace (id, juce::NativeImageType().convert (areaScaled (strip, { turn * side, 0, side, side }, px, px))).first->second;
+}
+
+juce::Image ModelArt::fader (float scale)
+{
+    const auto id = sizeKey ("fader", 0, 0, 0, scale);
+    if (auto found = fitted.find (id); found != fitted.end())
+        return found->second;
+    const auto& picture = source ("fader");
+    if (! picture.isValid())
+        return {};
+    const int px = juce::roundToInt (knobart::faderPicture * scale);
+    return fitted.emplace (id, juce::NativeImageType().convert (areaScaled (picture, picture.getBounds(), px, px))).first->second;
 }
 
 void PixelCache::draw (juce::Graphics& g, juce::Point<float> at, int width, int height, const std::function<void (juce::Graphics&)>& paint)

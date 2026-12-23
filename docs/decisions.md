@@ -1369,3 +1369,42 @@ Comandos nuevos:
 | FX | 1.51 – 1.53 | 1.56 – 1.66 |
 
 El costo no cambió. El "whole canvas" de `--bench` no sirve para comparar: pinta en una imagen de software las imágenes nativas en caché, y eso solo pasa en esa prueba.
+
+### Etapa 2: teclas, placas y faders
+
+Las piezas salen de `augur_knob_lab parts`: 12 PNG (tecla arriba y abajo, placa, tornillo y tapa de fader por tema), 113 KB en total, render de 6 s. `ModelArt` (`Look.cpp`) las decodifica una vez por tema, las reduce por área a cada densidad y guarda cada tamaño en caché. El lienzo retiene un `SharedResourcePointer<ModelArt>`: si no, la caché se borraría al terminar cada dibujo.
+
+**Teclas.**
+- Son teclas cuadradas modeladas (esquina de 3 px) en su recorte del panel. Suben 8 px y bajan a 4 px cuando se pulsan o se encienden.
+- La tecla y su recorte se estiran en 9 partes: la fila y la columna uniformes del medio se repiten, y las esquinas quedan intactas.
+- **Se conserva lo de AUGUR:** encendida, la cara se ilumina por dentro en el color de la sección, y la luz no sale de la cara. PYTHIA pone un LED en la tapa; aquí el interruptor sigue siendo obvio.
+- Usan la misma tecla `Key`, `KeyGroup` (cada opción es una tecla y la luz pasa de una a otra), las pestañas y las unidades de FX.
+- La cara modelada mide 2 px menos que la tecla. Por eso:
+  - el margen del texto baja de 10 a 8 px ("BY VOICE" se comprimía al 95 %);
+  - con la luz arriba, el texto baja 4 px para no pisarla.
+- Una tecla en reposo queda en una imagen, como en PYTHIA.
+
+**Placas.**
+- Cada sección es una placa modelada con cara frontal (`plateThick` 14 px, se ven 5.7 px).
+- El canto superior va en metal y lleva un tornillo de cabeza hexagonal en cada esquina, cada uno girado a su manera.
+- La luz baja sobre la cara, del color de la placa a `slabBottom`.
+- NEON conserva su tubo de luz alrededor de cada sección.
+
+**Faders.**
+- El LEVEL pierde la escalera de LEDs.
+- Ahora tiene una escala impresa de 11 marcas, la ranura cortada en el panel, una línea de nivel en el color de la sección (pintura) y la tapa modelada con su línea pintada.
+
+**Comprobaciones:**
+- `--check-layout`: 0 problemas en los tres temas, todas las pestañas, editores de FX y paneles.
+- `--check-controls`: 328 controles, 0 fallas.
+- 106 tests y pluginval estricto en verde.
+
+**Tiempo por cuadro** a 1.5x físico, en la ventana real:
+
+| Pestaña | Antes de D-072 | Etapa 2 |
+|---|---|---|
+| MAIN | 1.54 – 2.99 ms | 1.63 – 1.86 ms |
+| MOD | 0.87 – 1.29 ms | 0.85 – 1.17 ms |
+| ARP | — | 1.36 – 1.48 ms |
+
+Todo queda bajo 2 ms. MAIN subió unos 0.2 ms contra la etapa 1. Las teclas no eran la causa: con la caché de teclas, la cifra no cambió.

@@ -1,4 +1,5 @@
 #include "Pages.h"
+#include "KnobArt.h"
 
 #include "../Parameters.h"
 #include "Engine/SynthParams.h"
@@ -181,26 +182,26 @@ void FxSlot::paint (juce::Graphics& g)
     const auto accent = fx::accent (id);
     const auto r = getLocalBounds().toFloat().reduced (2.5f);
     recordArea (getLocalBounds().toFloat(), "fx unit " + name, 6.0f);
-    constexpr float corner = 10.0f;
+    constexpr float corner = knobart::keyCorner;
     if (lift.value > 0.01f)
         drawSoftShadow (g, r, corner, 0.2f * lift.value, 6.0f * lift.value, 10.0f * lift.value);
-    drawKeyFace (g, r, corner, accent, 0.0f, 0.0f, hover.value);
+    const auto face = drawKeyFace (g, r, accent, 0.0f, 0.0f, hover.value); // a modelled key, never down
 
-    // Selected: a lit edge and a bar of light along the bottom, both inside the unit.
+    // Selected: a lit edge and a bar of light along the bottom, both on the unit's top.
     if (light.value > 0.01f)
     {
         juce::Graphics::ScopedSaveState s (g);
         juce::Path shape;
-        shape.addRoundedRectangle (r, corner);
+        shape.addRoundedRectangle (face, corner);
         g.reduceClipRegion (shape);
         g.setColour (accent.withAlpha ((t.dark ? 0.16f : 0.09f) * light.value));
-        g.fillRect (r);
-        const juce::Rectangle<float> bar (r.getX() + 14.0f, r.getBottom() - 5.0f, r.getWidth() - 28.0f, 3.0f);
+        g.fillRect (face);
+        const juce::Rectangle<float> bar (face.getX() + 14.0f, face.getBottom() - 5.0f, face.getWidth() - 28.0f, 3.0f);
         drawGlow (g, bar.getCentre(), 26.0f, accent, (t.dark ? 0.7f : 0.45f) * light.value);
         g.setColour (accent.withAlpha (light.value));
         g.fillRoundedRectangle (bar, 1.5f);
         g.setColour (accent.withAlpha (0.9f * light.value));
-        g.drawRoundedRectangle (r.reduced (0.8f), corner - 0.8f, 1.6f);
+        g.drawRoundedRectangle (face.reduced (0.8f), corner, 1.6f);
     }
 
     drawText (g, id == fx::fuzz ? juce::String ("PRE") : juce::String (position + 1), { r.getX() + 10.0f, r.getY() + 7.0f, 40.0f, 13.0f },

@@ -362,44 +362,59 @@ void LedKnob::animate (float dt)
 //==============================================================================
 // Keys
 
-void drawKeyFace (juce::Graphics& g, juce::Rectangle<float> r, float corner, juce::Colour accent, float light, float press, float hoverAmount)
+juce::Rectangle<float> drawKeyFace (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour accent, float light, float press, float hoverAmount)
 {
     const auto& t = theme();
-    const float sink = press * 1.2f + light * 0.6f;
-    const auto face = r.translated (0.0f, sink);
-    drawSoftShadow (g, r, corner, 0.12f * (1.0f - 0.6f * juce::jmax (press, light)), 2.4f - sink, 3.0f);
-    g.setGradientFill (juce::ColourGradient (t.keyTop, 0.0f, face.getY(), t.keyBottom, 0.0f, face.getBottom(), false));
-    g.fillRoundedRectangle (face, corner);
+    // The modelled key: up, or down while pressed or lit. Its picture spans whole pixels.
+    const bool down = juce::jmax (press, light) > 0.5f;
+    const auto area = r.expanded (knobart::keyMargin);
+    const juce::Rectangle<int> whole (juce::roundToInt (area.getX()), juce::roundToInt (area.getY()), juce::roundToInt (area.getWidth()),
+                                      juce::roundToInt (area.getHeight()));
+    const float scale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    juce::SharedResourcePointer<ModelArt> art;
+    const auto picture = art->key (down, whole.getWidth(), whole.getHeight(), scale);
+    const auto outline = whole.toFloat().reduced (knobart::keyMargin);
+    if (picture.isValid())
+    {
+        g.setOpacity (1.0f);
+        g.drawImageTransformed (picture, juce::AffineTransform::scale (1.0f / scale).translated (static_cast<float> (whole.getX()), static_cast<float> (whole.getY())));
+    }
+    else
+    {
+        g.setColour (t.keyTop);
+        g.fillRoundedRectangle (outline, knobart::keyCorner);
+    }
+    const auto f = knobart::keyFace (outline.getX(), outline.getY(), outline.getWidth(), outline.getHeight(), down ? knobart::keyDown : knobart::keyUp);
+    const juce::Rectangle<float> face (f.x, f.y, f.w, f.h);
+    juce::Graphics::ScopedSaveState s (g);
+    juce::Path top;
+    top.addRoundedRectangle (face.reduced (0.6f), knobart::keyCorner - 0.6f);
+    g.reduceClipRegion (top);
+    // A dished top: it catches the light toward its back edge and falls into shade toward the front.
+    juce::ColourGradient dish (juce::Colours::white.withAlpha (t.dark ? 0.06f : 0.25f), 0.0f, face.getY(), juce::Colours::black.withAlpha (t.dark ? 0.12f : 0.05f),
+                               0.0f, face.getBottom(), false);
+    dish.addColour (0.45, juce::Colours::white.withAlpha (0.0f));
+    g.setGradientFill (dish);
+    g.fillRect (face);
     if (light > 0.002f)
     {
-        // Lit from inside: all of the colour stays within the key's own shape, nothing spills around it.
-        juce::Graphics::ScopedSaveState s (g);
-        juce::Path shape;
-        shape.addRoundedRectangle (face, corner);
-        g.reduceClipRegion (shape);
+        // Lit from inside: the colour fills the top and stays on it, a hot core under the surface and a bright inner rim,
+        // like light behind frosted plastic.
         g.setGradientFill (juce::ColourGradient (accent.brighter (0.3f).withAlpha (light), 0.0f, face.getY(), accent.withAlpha (light), 0.0f, face.getBottom(), false));
         g.fillRect (face);
-        // A hot core under the top surface and a bright inner rim, like light behind frosted plastic.
         g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha ((t.neon ? 0.4f : 0.28f) * light), face.getCentreX(),
                                                  face.getY() + face.getHeight() * 0.35f, juce::Colours::white.withAlpha (0.0f), face.getX(),
                                                  face.getY() + face.getHeight() * 0.35f, true));
         g.fillRect (face);
         g.setColour (accent.brighter (0.8f).withAlpha (0.55f * light));
-        g.drawRoundedRectangle (face.reduced (1.5f), corner - 1.5f, 1.2f);
+        g.drawRoundedRectangle (face.reduced (1.4f), knobart::keyCorner - 1.0f, 1.1f);
     }
     if (hoverAmount > 0.01f && light < 0.99f)
     {
         g.setColour ((t.dark ? juce::Colours::white : t.shadow).withAlpha (0.05f * hoverAmount * (1.0f - light)));
-        g.fillRoundedRectangle (face, corner);
+        g.fillRect (face);
     }
-    {
-        juce::Graphics::ScopedSaveState s (g);
-        g.reduceClipRegion (face.withHeight (corner + 2.0f).getSmallestIntegerContainer());
-        g.setColour (juce::Colours::white.withAlpha (t.dark ? 0.1f + 0.3f * light : 0.95f - 0.5f * light));
-        g.drawRoundedRectangle (face.reduced (1.0f), corner - 1.0f, 1.0f);
-    }
-    g.setColour (t.keyEdge.interpolatedWith (accent.darker (0.35f), light));
-    g.drawRoundedRectangle (face.reduced (0.5f), corner, 1.0f);
+    return face;
 }
 
 Key::Key (const juce::String& txt, juce::Colour c, Icon i, bool led) : text (txt), role (Accent::of (c)), icon (i), showLed (led)
@@ -431,16 +446,27 @@ void Key::setOn (bool shouldBeOn)
 
 void Key::paint (juce::Graphics& g)
 {
+    if (press.value > 0.001f || hover.value > 0.01f || light.moving() || press.moving() || hover.moving())
+    {
+        paintKey (g);
+        return;
+    }
+    if (light.value != stillLight)
+    {
+        still.invalidate();
+        stillLight = light.value;
+    }
+    still.draw (g, {}, getWidth(), getHeight(), [this] (juce::Graphics& cg) { paintKey (cg); });
+}
+
+void Key::paintKey (juce::Graphics& g)
+{
     LayoutScope scope (this, "key " + text);
     const auto accent = role.get();
     const auto& t = theme();
-    const auto r = getLocalBounds().toFloat().reduced (2.5f);
-    const float corner = juce::jmin (8.0f, r.getHeight() * 0.5f);
+    const auto r = getLocalBounds().toFloat().reduced (knobart::keyMargin);
     recordShape (r);
-    drawKeyFace (g, r, corner, accent, light.value, press.value, hover.value);
-
-    const float sink = press.value * 1.2f + light.value * 0.6f;
-    const auto face = r.translated (0.0f, sink);
+    const auto face = drawKeyFace (g, r, accent, light.value, press.value, hover.value);
     const auto ink = t.label.interpolatedWith (onText (accent), light.value);
     if (icon != Icon::none)
     {
@@ -452,7 +478,7 @@ void Key::paint (juce::Graphics& g)
     }
     const auto font = Fonts::jost (fontPx, true, 0.1f);
     const float tw = textWidth (font, text);
-    const float padding = 10.0f, ledSpace = 13.0f;
+    const float padding = 8.0f, ledSpace = 13.0f; // (the modelled top is 2 px narrower than the key)
     auto place = showLed && toggles ? ledPlace : LedPlace::none;
     if (place == LedPlace::automatic)
         place = tw + ledSpace <= face.getWidth() - padding ? LedPlace::beside : LedPlace::top;
@@ -463,12 +489,12 @@ void Key::paint (juce::Graphics& g)
     if (place == LedPlace::beside || place == LedPlace::top)
     {
         const auto dot = place == LedPlace::beside ? juce::Rectangle<float> (x0, face.getCentreY() - 3.0f, 6.0f, 6.0f)
-                                                   : juce::Rectangle<float> (face.getCentreX() - 7.0f, face.getY() + 3.5f, 14.0f, 2.5f);
+                                                   : juce::Rectangle<float> (face.getCentreX() - 7.0f, face.getY() + 3.0f, 14.0f, 2.5f);
         if (light.value > 0.01f)
         {
             juce::Graphics::ScopedSaveState s (g);
             juce::Path shape;
-            shape.addRoundedRectangle (face, corner);
+            shape.addRoundedRectangle (face, knobart::keyCorner);
             g.reduceClipRegion (shape); // the light's halo stays on the key
             drawGlow (g, dot.getCentre(), 8.0f, juce::Colours::white, 0.5f * light.value);
         }
@@ -480,7 +506,10 @@ void Key::paint (juce::Graphics& g)
             g.drawRoundedRectangle (dot.reduced (0.4f), dot.getHeight() * 0.5f - 0.4f, 0.8f);
         }
     }
-    drawText (g, text, { x0 + besideSpace, face.getY(), shownW + 1.0f, face.getHeight() }, font, ink, juce::Justification::centredLeft);
+    auto line = juce::Rectangle<float> (x0 + besideSpace, face.getY(), shownW + 1.0f, face.getHeight());
+    if (place == LedPlace::top)
+        line = line.withTrimmedTop (4.0f); // under the light's bar
+    drawText (g, text, line, font, ink, juce::Justification::centredLeft);
 }
 
 void Key::mouseDown (const juce::MouseEvent&)
@@ -568,26 +597,14 @@ void KeyGroup::paint (juce::Graphics& g)
     const auto all = getLocalBounds().toFloat();
     recordShape (all);
     drawWell (g, all, 9.0f);
-    // The light, between two items while it slides.
+    // A row of keys: the chosen one down and lit (the light handed on as the choice slides).
     const float s = slide.value;
-    const int a = juce::jlimit (0, items.size() - 1, static_cast<int> (std::floor (s)));
-    const int b = juce::jmin (items.size() - 1, a + 1);
-    const float f = s - static_cast<float> (a);
-    const auto ra = itemBounds (a), rb = itemBounds (b);
-    const juce::Rectangle<float> pill (ra.getX() + (rb.getX() - ra.getX()) * f, ra.getY(), ra.getWidth(), ra.getHeight());
-    {
-        // The light spills inside the groove only, never past the control's edge.
-        juce::Graphics::ScopedSaveState saved (g);
-        juce::Path groove;
-        groove.addRoundedRectangle (all.reduced (1.0f), 8.0f);
-        g.reduceClipRegion (groove);
-        drawKeyFace (g, pill, 7.0f, accent, 1.0f, 0.0f, 0.0f);
-    }
     for (int i = 0; i < items.size(); ++i)
     {
         const float nearness = juce::jlimit (0.0f, 1.0f, 1.0f - std::abs (s - static_cast<float> (i)));
-        auto colour = (i == hot ? t.ink : t.label).interpolatedWith (onText (accent), nearness);
-        drawText (g, items[i], itemBounds (i).translated (0.0f, nearness * 0.6f), Fonts::jost (fontPx, true, 0.1f), colour, juce::Justification::centred);
+        const auto face = drawKeyFace (g, itemBounds (i), accent, nearness, 0.0f, i == hot ? 1.0f : 0.0f);
+        const auto colour = (i == hot ? t.ink : t.label).interpolatedWith (onText (accent), nearness);
+        drawText (g, items[i], face, Fonts::jost (fontPx, true, 0.1f), colour, juce::Justification::centred);
     }
 }
 
@@ -857,7 +874,7 @@ Fader3D::Fader3D (APVTS& state, const juce::String& paramId, const juce::String&
 
 juce::Rectangle<float> Fader3D::track() const
 {
-    // The slot sits right of centre; the LED ladder stands clear of the cap on its left.
+    // The slot sits right of centre; the printed scale stands clear of the cap on its left.
     return { static_cast<float> (getWidth()) * 0.5f + 5.0f - 3.0f, 12.0f, 6.0f, static_cast<float> (getHeight()) - 22.0f - 24.0f };
 }
 
@@ -868,44 +885,49 @@ void Fader3D::paint (juce::Graphics& g)
     const auto& t = theme();
     const auto tr = track();
     recordShape ({ tr.getCentreX() - 25.0f, tr.getY() - 10.0f, 41.0f, tr.getHeight() + 20.0f });
-    // The slot.
-    const auto slot = tr.expanded (1.5f, 6.0f);
-    g.setColour (t.dark ? juce::Colour (0xff07080b) : t.well.darker (0.06f));
-    g.fillRoundedRectangle (slot, 3.0f);
-    g.setGradientFill (juce::ColourGradient (t.shadow.withAlpha (t.dark ? 0.8f : 0.25f), slot.getX(), 0.0f, t.shadow.withAlpha (0.0f), slot.getRight(), 0.0f, false));
-    g.fillRoundedRectangle (slot, 3.0f);
-    // LED ladder.
+    const float cx = tr.getCentreX();
+    // The printed scale: eleven ticks left of the slot, the ends and the middle longer.
+    g.setColour (t.label.withAlpha (t.dark ? 0.42f : 0.55f));
+    for (int k = 0; k <= 10; ++k)
+    {
+        const float y = tr.getBottom() - tr.getHeight() * static_cast<float> (k) / 10.0f;
+        const float len = k % 5 == 0 ? 6.0f : 3.5f;
+        g.fillRect (cx - 16.0f - len, y - 0.5f, len, 1.0f);
+    }
+    // The slot, cut into the panel from end to end.
+    const juce::Rectangle<float> slot (cx - 2.5f, tr.getY() - 6.0f, 5.0f, tr.getHeight() + 12.0f);
+    g.setColour (t.dark ? juce::Colour (0xff040508) : t.well.darker (0.1f));
+    g.fillRoundedRectangle (slot, 2.5f);
+    g.setGradientFill (juce::ColourGradient (t.shadow.withAlpha (t.dark ? 0.9f : 0.3f), 0.0f, slot.getY(), t.shadow.withAlpha (0.0f), 0.0f, slot.getY() + 8.0f, false));
+    g.fillRoundedRectangle (slot, 2.5f);
+    g.setColour (juce::Colours::white.withAlpha (t.dark ? 0.07f : 0.6f)); // its lower lip catches the light
+    g.fillRect (slot.getX() + 1.0f, slot.getBottom() - 0.5f, slot.getWidth() - 2.0f, 1.0f);
+
+    // The level: a line in the section colour from the bottom up to the cap (paint in the slot, no light).
     const float value = shownValue;
-    constexpr int segs = 22;
-    const float segH = tr.getHeight() / static_cast<float> (segs);
-    for (int i = 0; i < segs; ++i)
-    {
-        const float f = (static_cast<float> (i) + 0.5f) / static_cast<float> (segs);
-        const float lit = juce::jlimit (0.0f, 1.0f, (value - f) * static_cast<float> (segs) + 0.5f);
-        const juce::Rectangle<float> led (tr.getCentreX() - 24.0f, tr.getBottom() - (static_cast<float> (i) + 1.0f) * segH + 1.0f, 5.0f, segH - 2.0f);
-        if (lit > 0.02f)
-            drawGlow (g, led.getCentre(), 6.0f, accent, (t.dark ? 0.55f : 0.3f) * lit);
-        g.setColour (t.ledOff.interpolatedWith (accent, lit));
-        g.fillRoundedRectangle (led, 1.0f);
-    }
-    // The cap.
     const float y = tr.getBottom() - value * tr.getHeight();
-    const juce::Rectangle<float> cap (tr.getCentreX() - 15.0f, y - 9.0f, 30.0f, 18.0f);
-    drawSoftShadow (g, cap, 4.0f, 0.18f, 3.0f, 4.0f);
-    g.setGradientFill (juce::ColourGradient (t.keyTop, 0.0f, cap.getY(), t.keyBottom.darker (t.dark ? 0.1f : 0.04f), 0.0f, cap.getBottom(), false));
-    g.fillRoundedRectangle (cap, 4.0f);
-    g.setColour (juce::Colours::white.withAlpha (t.dark ? 0.12f : 0.9f));
-    g.fillRect (cap.getX() + 3.0f, cap.getY() + 1.0f, cap.getWidth() - 6.0f, 1.0f);
-    g.setColour (t.keyEdge);
-    g.drawRoundedRectangle (cap.reduced (0.5f), 4.0f, 1.0f);
-    for (float gy : { -5.0f, 5.0f })
+    if (value > 0.001f)
     {
-        g.setColour (t.shadow.withAlpha (t.dark ? 0.5f : 0.12f));
-        g.fillRect (cap.getX() + 6.0f, cap.getCentreY() + gy, cap.getWidth() - 12.0f, 1.0f);
+        const auto line = juce::Rectangle<float> (cx - 1.0f, y, 2.0f, tr.getBottom() + 4.0f - y);
+        g.setGradientFill (juce::ColourGradient (t.dark ? emissive (accent) : accent, 0.0f, y, accent.withAlpha (0.45f), 0.0f, line.getBottom(), false));
+        g.fillRoundedRectangle (line, 1.0f);
     }
-    drawGlow (g, cap.getCentre(), 12.0f, accent, (t.dark ? 0.6f : 0.35f) * (1.0f + hover.value * 0.5f));
-    g.setColour (t.dark ? emissive (accent) : accent);
-    g.fillRoundedRectangle (cap.getX() + 5.0f, cap.getCentreY() - 1.0f, cap.getWidth() - 10.0f, 2.0f, 1.0f);
+
+    // The cap, modelled (KnobArt.h): its painted line on the value.
+    const float scale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    const float half = 0.5f * knobart::faderPicture;
+    juce::SharedResourcePointer<ModelArt> art;
+    const auto cap = art->fader (scale);
+    if (cap.isValid())
+    {
+        g.setOpacity (1.0f); // (an image takes the last colour's opacity)
+        g.drawImageTransformed (cap, juce::AffineTransform::scale (1.0f / scale).translated (cx - half, y + knobart::faderLineRise() - half));
+    }
+    if (hover.value > 0.01f)
+    {
+        g.setColour ((t.dark ? juce::Colours::white : t.shadow).withAlpha (0.05f * hover.value));
+        g.fillRoundedRectangle (juce::Rectangle<float> (knobart::faderWidth - 2.0f, knobart::faderDepth * 0.8f).withCentre ({ cx, y }), 2.0f);
+    }
     const juce::Rectangle<float> labelArea { 0.0f, static_cast<float> (getHeight()) - 16.0f, static_cast<float> (getWidth()), 14.0f };
     if ((hover.value > 0.5f || dragging) && ! recording)
         drawText (g, link.text(), labelArea, Fonts::mono (9.0f), t.dark ? emissive (accent) : accent.darker (0.38f), juce::Justification::centred);
@@ -1175,25 +1197,14 @@ void TabBar::paint (juce::Graphics& g)
     const auto all = getLocalBounds().toFloat();
     recordShape (all);
     drawWell (g, all, 12.0f);
+    // A row of keys: the open page's down and lit (the light handed on as the choice slides).
     const float s = slide.value;
-    const int a = juce::jlimit (0, names.size() - 1, static_cast<int> (std::floor (s)));
-    const int b = juce::jmin (names.size() - 1, a + 1);
-    const float f = s - static_cast<float> (a);
-    const auto ra = tabBounds (a), rb = tabBounds (b);
-    {
-        juce::Graphics::ScopedSaveState saved (g);
-        juce::Path groove;
-        groove.addRoundedRectangle (all.reduced (1.0f), 11.0f);
-        g.reduceClipRegion (groove);
-        drawKeyFace (g, { ra.getX() + (rb.getX() - ra.getX()) * f, ra.getY(), ra.getWidth() + (rb.getWidth() - ra.getWidth()) * f, ra.getHeight() }, 9.0f,
-                     t.orange, 1.0f, 0.0f, 0.0f);
-    }
     for (int i = 0; i < names.size(); ++i)
     {
         const float nearness = juce::jlimit (0.0f, 1.0f, 1.0f - std::abs (s - static_cast<float> (i)));
+        const auto face = drawKeyFace (g, tabBounds (i), t.orange, nearness, 0.0f, i == hot ? 1.0f : 0.0f);
         const auto base = i == hot ? t.ink : t.caption;
-        drawText (g, names[i], tabBounds (i).translated (0.0f, nearness * 0.6f), tabFont(), base.interpolatedWith (onText (t.orange), nearness),
-                  juce::Justification::centred);
+        drawText (g, names[i], face, tabFont(), base.interpolatedWith (onText (t.orange), nearness), juce::Justification::centred);
     }
 }
 
