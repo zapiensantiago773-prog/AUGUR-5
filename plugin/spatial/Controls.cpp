@@ -166,6 +166,132 @@ knobart::Style styleFor (int diameter)
 }
 
 //==============================================================================
+// ValueEntry
+
+ValueEntry::ValueEntry (const ParamLink& l, juce::Colour accent) : link (l)
+{
+    const auto& t = theme();
+    setFont (Fonts::mono (9.5f));
+    setJustification (juce::Justification::centred);
+    setIndents (2, 1);
+    setColour (backgroundColourId, t.screenTop);
+    setColour (textColourId, t.screenText);
+    setColour (outlineColourId, accent.withAlpha (0.7f));
+    setColour (focusedOutlineColourId, accent);
+    setColour (highlightColourId, accent.withAlpha (0.35f));
+    setColour (highlightedTextColourId, t.screenText);
+    setColour (juce::CaretComponent::caretColourId, emissive (accent));
+    setSelectAllWhenFocused (true);
+    // The value as the parameter writes it, its unit after it ("0.00 st", "1200.0 Hz").
+    auto shown = link.text();
+    if (auto* p = link.get(); p != nullptr && p->getLabel().isNotEmpty() && ! shown.containsIgnoreCase (p->getLabel()))
+        shown << " " << p->getLabel();
+    setText (shown, false);
+    setTooltip ("Type a value, then Return (Escape leaves it)");
+    onReturnKey = [this] { finish (true); };
+    onEscapeKey = [this] { finish (false); };
+    onFocusLost = [this] { finish (false); };
+}
+
+namespace
+{
+bool hasDigit (const juce::String& text) { return text.containsAnyOf ("0123456789"); }
+double numberIn (const juce::String& text) { return text.retainCharacters ("+-0123456789.").getDoubleValue(); }
+
+// How many of a text's smallest unit its unit holds: "kHz" or "k" 1000 (Hz), "s" 1000 (ms), anything else 1.
+double unitScale (const juce::String& text)
+{
+    const auto t = text.trim().toLowerCase();
+    if (t.endsWith ("khz") || t.endsWith ("k"))
+        return 1000.0;
+    if (t.endsWith ("s") && ! t.endsWith ("ms"))
+        return 1000.0;
+    return 1.0;
+}
+
+// A value text as one number in its smallest unit: "3.56 kHz" 3560, "1.20 s" 1200, "+50 %" 50.
+double shownNumber (const juce::String& text) { return numberIn (text) * unitScale (text); }
+} // namespace
+
+bool ValueEntry::apply (ParamLink& link, const juce::String& text)
+{
+    auto* p = link.get();
+    auto typed = text.trim();
+    if (p == nullptr || typed.isEmpty())
+        return false;
+
+    // A choice or a switch takes one of its names, or the number one of them shows ("24" for "24 dB", "1" for "+1").
+    const bool stepped = dynamic_cast<juce::AudioParameterChoice*> (p) != nullptr || dynamic_cast<juce::AudioParameterBool*> (p) != nullptr;
+    if (stepped)
+    {
+        const auto names = link.choices();
+        int pick = names.indexOf (typed, true);
+        if (pick < 0 && hasDigit (typed))
+            for (int i = 0; i < names.size() && pick < 0; ++i)
+                if (hasDigit (names[i]) && std::abs (numberIn (names[i]) - numberIn (typed)) < 1.0e-6)
+                    pick = i;
+        if (pick < 0 && dynamic_cast<juce::AudioParameterBool*> (p) != nullptr)
+            pick = typed.equalsIgnoreCase ("on") || typed == "1" ? 1 : (typed.equalsIgnoreCase ("off") || typed == "0" ? 0 : -1);
+        if (pick < 0)
+            return false;
+        link.setIndex (pick);
+        return true;
+    }
+
+    if (typed.containsIgnoreCase ("inf")) // "-inf dB": the bottom of a level
+    {
+        link.setOnce (typed.startsWithChar ('-') ? 0.0f : 1.0f);
+        return true;
+    }
+    if (! hasDigit (typed))
+        return false;
+
+    // The parameter's own text is the scale. Its texts are read where the range has a value (a level's bottom shows
+    // "-inf dB", a high-pass's "OFF"): how many shown units one unit of the value is (100 for a 0..1 amount shown in %,
+    // 1000 for seconds shown in ms) and which unit a bare number is in (the one the bottom of the range shows: "800" is
+    // 800 Hz, "20" over an attack is 20 ms, "4" over a reverb decay is 4 s).
+    const auto textAt = [p] (float v) { return p->getText (v, 64); };
+    double perUnit = 0.0;
+    for (const float v : { 1.0f, 0.9f, 0.75f, 0.5f })
+    {
+        const double value = p->convertFrom0to1 (v);
+        if (const auto t = textAt (v); hasDigit (t) && std::abs (value) > 1.0e-9 && std::abs (shownNumber (t)) > 1.0e-9)
+        {
+            perUnit = std::pow (10.0, std::round (std::log10 (std::abs (shownNumber (t) / value))));
+            break;
+        }
+    }
+    double bareScale = 1.0;
+    for (const float v : { 0.0f, 0.1f, 0.25f, 0.5f })
+        if (const auto t = textAt (v); hasDigit (t))
+        {
+            bareScale = unitScale (t);
+            break;
+        }
+    if (perUnit <= 0.0)
+    {
+        link.setOnce (p->getValueForText (typed));
+        return true;
+    }
+    const bool bare = typed.removeCharacters ("+-0123456789. ").isEmpty();
+    const double shown = numberIn (typed) * (bare ? bareScale : unitScale (typed));
+    link.setOnce (juce::jlimit (0.0f, 1.0f, p->convertTo0to1 (static_cast<float> (shown / perUnit))));
+    return true;
+}
+
+void ValueEntry::finish (bool set)
+{
+    if (done)
+        return;
+    done = true;
+    if (set)
+        apply (link, getText());
+    // Removed by its owner after this callback has returned.
+    if (auto close = std::move (onClose))
+        juce::MessageManager::callAsync (std::move (close));
+}
+
+//==============================================================================
 // LedKnob
 
 LedKnob::LedKnob (APVTS& state, const juce::String& paramId, const juce::String& n, int diameter, juce::Colour c, bool bi, float labelWidth)
@@ -296,8 +422,27 @@ void LedKnob::mouseExit (const juce::MouseEvent&)
         hover.target = 0.0f;
 }
 
-void LedKnob::mouseDown (const juce::MouseEvent&)
+void LedKnob::openValueEntry()
 {
+    entry = std::make_unique<ValueEntry> (link, role.get());
+    entry->onClose = [safe = juce::Component::SafePointer<LedKnob> (this)] {
+        if (safe != nullptr)
+            safe->entry.reset();
+    };
+    addAndMakeVisible (*entry);
+    const float w = juce::jmax (labelW, 64.0f);
+    const juce::Rectangle<float> field ((static_cast<float> (getWidth()) - w) * 0.5f, static_cast<float> (d) + 28.0f, w, 20.0f);
+    entry->setBounds (field.getIntersection (getLocalBounds().toFloat()).toNearestInt());
+    entry->grabKeyboardFocus();
+}
+
+void LedKnob::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu())
+    {
+        openValueEntry();
+        return;
+    }
     dragging = true;
     dragStart = link.normalised();
     touch.target = 1.0f;
@@ -307,6 +452,8 @@ void LedKnob::mouseDown (const juce::MouseEvent&)
 
 void LedKnob::mouseDrag (const juce::MouseEvent& e)
 {
+    if (! dragging)
+        return;
     const float sensitivity = e.mods.isShiftDown() ? 1800.0f : 240.0f;
     link.set (dragStart - static_cast<float> (e.getDistanceFromDragStartY()) / sensitivity);
     shown.snap (link.normalised());
@@ -315,6 +462,8 @@ void LedKnob::mouseDrag (const juce::MouseEvent& e)
 
 void LedKnob::mouseUp (const juce::MouseEvent&)
 {
+    if (! dragging)
+        return;
     dragging = false;
     link.end();
     touch.target = 0.0f;
@@ -323,7 +472,11 @@ void LedKnob::mouseUp (const juce::MouseEvent&)
     repaint();
 }
 
-void LedKnob::mouseDoubleClick (const juce::MouseEvent&) { link.setOnce (link.defaultNormalised()); } // the ring glides back
+void LedKnob::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (! e.mods.isPopupMenu())
+        link.setOnce (link.defaultNormalised()); // the knob glides back
+}
 
 void LedKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
@@ -804,8 +957,26 @@ void AmountBar::mouseExit (const juce::MouseEvent&)
         hover.target = 0.0f;
 }
 
-void AmountBar::mouseDown (const juce::MouseEvent&)
+void AmountBar::openValueEntry()
 {
+    entry = std::make_unique<ValueEntry> (link, theme().orange);
+    entry->onClose = [safe = juce::Component::SafePointer<AmountBar> (this)] {
+        if (safe != nullptr)
+            safe->entry.reset();
+    };
+    addAndMakeVisible (*entry);
+    const float w = juce::jmin (static_cast<float> (getWidth()), juce::jmax (readoutWidth, 64.0f));
+    entry->setBounds (juce::Rectangle<float> (static_cast<float> (getWidth()) - w, 0.0f, w, static_cast<float> (getHeight())).toNearestInt());
+    entry->grabKeyboardFocus();
+}
+
+void AmountBar::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu())
+    {
+        openValueEntry();
+        return;
+    }
     dragging = true;
     dragStart = link.normalised();
     link.begin();
@@ -813,6 +984,8 @@ void AmountBar::mouseDown (const juce::MouseEvent&)
 
 void AmountBar::mouseDrag (const juce::MouseEvent& e)
 {
+    if (! dragging)
+        return;
     // The whole range across the groove (Shift: a sixth of it), from where the value was: no jump on the click.
     const float span = groove().getWidth() * (e.mods.isShiftDown() ? 6.0f : 1.0f);
     link.set (dragStart + static_cast<float> (e.getDistanceFromDragStartX()) / juce::jmax (1.0f, span));
@@ -822,13 +995,19 @@ void AmountBar::mouseDrag (const juce::MouseEvent& e)
 
 void AmountBar::mouseUp (const juce::MouseEvent&)
 {
+    if (! dragging)
+        return;
     dragging = false;
     link.end();
     if (! isMouseOver())
         hover.target = 0.0f;
 }
 
-void AmountBar::mouseDoubleClick (const juce::MouseEvent&) { link.setOnce (link.defaultNormalised()); }
+void AmountBar::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (! e.mods.isPopupMenu())
+        link.setOnce (link.defaultNormalised());
+}
 
 void AmountBar::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
@@ -928,11 +1107,11 @@ void Fader3D::paint (juce::Graphics& g)
         g.setColour ((t.dark ? juce::Colours::white : t.shadow).withAlpha (0.05f * hover.value));
         g.fillRoundedRectangle (juce::Rectangle<float> (knobart::faderWidth - 2.0f, knobart::faderDepth * 0.8f).withCentre ({ cx, y }), 2.0f);
     }
-    const juce::Rectangle<float> labelArea { 0.0f, static_cast<float> (getHeight()) - 16.0f, static_cast<float> (getWidth()), 14.0f };
+    const auto nameArea = labelArea();
     if ((hover.value > 0.5f || dragging) && ! recording)
-        drawText (g, link.text(), labelArea, Fonts::mono (9.0f), t.dark ? emissive (accent) : accent.darker (0.38f), juce::Justification::centred);
+        drawText (g, link.text(), nameArea, Fonts::mono (9.0f), t.dark ? emissive (accent) : accent.darker (0.38f), juce::Justification::centred);
     else
-        drawText (g, label, labelArea, Fonts::jost (9.5f, true, 0.12f), t.label, juce::Justification::centred);
+        drawText (g, label, nameArea, Fonts::jost (9.5f, true, 0.12f), t.label, juce::Justification::centred);
 }
 
 void Fader3D::setFromY (float y)
@@ -943,23 +1122,56 @@ void Fader3D::setFromY (float y)
     repaint();
 }
 
+juce::Rectangle<float> Fader3D::labelArea() const { return { 0.0f, static_cast<float> (getHeight()) - 16.0f, static_cast<float> (getWidth()), 14.0f }; }
+
+void Fader3D::openValueEntry()
+{
+    entry = std::make_unique<ValueEntry> (link, role.get());
+    entry->onClose = [safe = juce::Component::SafePointer<Fader3D> (this)] {
+        if (safe != nullptr)
+            safe->entry.reset();
+    };
+    // Wider than the fader ("-12.0 dB" is 8 characters), so it sits in the section around it, over the fader's name and
+    // clear of the knobs' names beside it.
+    auto* host = getParentComponent() != nullptr ? getParentComponent() : static_cast<juce::Component*> (this);
+    host->addAndMakeVisible (*entry);
+    const auto field = labelArea().withSizeKeepingCentre (juce::jmax (static_cast<float> (getWidth()), 68.0f), 18.0f);
+    entry->setBounds (host->getLocalArea (this, field).getIntersection (host->getLocalBounds().toFloat()).toNearestInt());
+    entry->grabKeyboardFocus();
+}
+
 void Fader3D::mouseDown (const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu())
+    {
+        openValueEntry();
+        return;
+    }
     dragging = true;
     link.begin();
     setFromY (e.position.y);
 }
 
-void Fader3D::mouseDrag (const juce::MouseEvent& e) { setFromY (e.position.y); }
+void Fader3D::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragging)
+        setFromY (e.position.y);
+}
 
 void Fader3D::mouseUp (const juce::MouseEvent&)
 {
+    if (! dragging)
+        return;
     dragging = false;
     link.end();
     repaint();
 }
 
-void Fader3D::mouseDoubleClick (const juce::MouseEvent&) { link.setOnce (link.defaultNormalised()); }
+void Fader3D::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (! e.mods.isPopupMenu())
+        link.setOnce (link.defaultNormalised());
+}
 void Fader3D::mouseEnter (const juce::MouseEvent&) { hover.target = 1.0f; }
 void Fader3D::mouseExit (const juce::MouseEvent&) { hover.target = 0.0f; }
 

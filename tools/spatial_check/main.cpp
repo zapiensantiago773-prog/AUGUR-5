@@ -4,13 +4,15 @@
 //                                                                 too near a section's edge. Exit code = issues.
 //   augur_spatial_check --snapshot out.png <theme 0-2> <scale> [tab] [demo] [ids]   a picture after 1 s of the chord (tab 6:
 //                                                                 PRESETS, 7: SETTINGS; fx<n>: FX page on effect n); demo:
-//                                                                 the arpeggiator on and routes in the matrix
+//                                                                 the arpeggiator on and routes in the matrix; typing=<id>:
+//                                                                 the value field a right-click opens on that control
 //   augur_spatial_check --bench report.txt <scale>               milliseconds per frame: the whole canvas, the horizon
 //                                                                 (its own thread in the plugin) and the rest
 //   augur_spatial_check --bench-page report.txt <scale> <tab> [native]   each control of a page on its own, demo running:
 //                                                                 what a frame costs where only the moving ones repaint
 //   augur_spatial_check --check-controls report.txt              every control used with the mouse: its parameter moves,
-//                                                                 one host gesture, defaults, follows the host; every
+//                                                                 one host gesture, defaults, follows the host, a typed
+//                                                                 value on a right-click (knobs, bars, faders); every
 //                                                                 parameter has a control. Exit code = failures.
 //   augur_spatial_check --horizon-probe [dir]                     the horizon's bands for single notes and a chord
 //   augur_spatial_check --ui-load <seconds> <scale> <tab> <instances> [idle]   that many instances with their editors
@@ -149,7 +151,8 @@ int runCheck (const juce::String& outPath)
 }
 
 // tab -1: the horizon screen alone (its pixels at the scale).
-int runSnapshot (const juce::String& path, int themeIndex, float scale, int tab, bool demo, int effect, bool effectOn = false)
+int runSnapshot (const juce::String& path, int themeIndex, float scale, int tab, bool demo, int effect, bool effectOn = false,
+                 const juce::String& typingId = {})
 {
     // Built in WHITE, then switched (as a user does): the picture shows that the controls follow the theme.
     Rig rig (ThemeId::white, demo);
@@ -186,6 +189,28 @@ int runSnapshot (const juce::String& path, int themeIndex, float scale, int tab,
         rig.canvas->openPresets(); // tab 6: the PRESETS panel
     else if (tab == Canvas::numTabs + 1)
         rig.canvas->openSettings(); // tab 7: the SETTINGS panel
+    if (typingId.isNotEmpty()) // typing=<id>: the value field a right-click opens on that control
+    {
+        std::function<juce::Component* (juce::Component&)> find = [&] (juce::Component& c) -> juce::Component* {
+            if (c.getComponentID() == typingId)
+                return &c;
+            for (auto* child : c.getChildren())
+                if (child->isVisible())
+                    if (auto* hit = find (*child))
+                        return hit;
+            return nullptr;
+        };
+        if (auto* c = find (*rig.canvas))
+        {
+            const auto at = c->getLocalBounds().getCentre().toFloat();
+            const auto now = juce::Time::getCurrentTime();
+            c->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys (juce::ModifierKeys::rightButtonModifier),
+                                            1.0f, 0.0f, 0.0f, 0.0f, 0.0f, c, c, now, at, now, 1, false));
+            std::cout << typingId << " at " << rig.canvas->getLocalArea (c, c->getLocalBounds()).toString() << std::endl;
+        }
+        else
+            std::cout << "no control " << typingId << " on this page" << std::endl;
+    }
     rig.run (0.2);
     const auto area = tab >= 0 ? rig.canvas->getLocalBounds() : juce::Rectangle<int> (388, 778, 760, 182);
     const auto img = rig.canvas->createComponentSnapshot (area, true, scale);
@@ -502,7 +527,7 @@ int runCheckControls (const juce::String& outPath)
     GestureCount gestures;
     proc.addListener (&gestures);
     juce::StringArray lines;
-    int failures = 0, exercised = 0;
+    int failures = 0, exercised = 0, typedChecked = 0;
     std::map<juce::String, int> seen; // parameter -> controls found
     const auto fail = [&] (const juce::String& where, const juce::String& id, const juce::String& what) {
         lines.add ("FAIL  " + where + "  " + id + ": " + what);
@@ -515,6 +540,63 @@ int runCheckControls (const juce::String& outPath)
         return c == &canvas;
     };
     const auto settle = [&canvas] { canvas.tick (1.0f / 30.0f); };
+
+    // The typed value (D-072): a right-click opens a field; Return sets the parameter's own text for another value (one
+    // complete gesture for the host), Escape leaves the value as it was; the field goes either way.
+    const auto typed = [&] (const juce::String& where, juce::Component& c, juce::RangedAudioParameter& p) {
+        const auto id = p.getParameterID();
+        const int index = p.getParameterIndex();
+        const auto field = [&c]() -> juce::TextEditor* { // in the control, or (a fader's) in the section around it
+            for (auto* owner : { &c, c.getParentComponent() })
+                if (owner != nullptr)
+                    for (auto* child : owner->getChildren())
+                        if (auto* te = dynamic_cast<ValueEntry*> (child))
+                            return te;
+            return nullptr;
+        };
+        const auto rightClick = [&c] {
+            const auto at = c.getLocalBounds().getCentre().toFloat();
+            const auto now = juce::Time::getCurrentTime();
+            c.mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys (juce::ModifierKeys::rightButtonModifier),
+                                           1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &c, &c, now, at, now, 1, false));
+        };
+        const auto closed = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (20); }; // the field goes after its callback
+        const float target = p.getValue() < 0.5f ? 0.75f : 0.25f;
+        const auto want = p.getText (target, 1024);
+        auto text = want; // as a host shows it: with its unit
+        if (p.getLabel().isNotEmpty() && ! text.containsIgnoreCase (p.getLabel()))
+            text << " " << p.getLabel();
+        const int b0 = gestures.begins[index], e0 = gestures.ends[index];
+        rightClick();
+        auto* te = field();
+        if (te == nullptr)
+        {
+            fail (where, id, "a right-click opens no value field");
+            return;
+        }
+        te->setText (text, false);
+        te->onReturnKey();
+        closed();
+        if (p.getCurrentValueAsText() != want)
+            fail (where, id, "typed \"" + text + "\" and Return: shows \"" + p.getCurrentValueAsText() + "\", want \"" + want + "\"");
+        if (gestures.begins[index] != b0 + 1 || gestures.ends[index] != e0 + 1)
+            fail (where, id, "a typed value is not one complete gesture for the host");
+        if (field() != nullptr)
+            fail (where, id, "the value field stays after Return");
+        const auto before = p.getCurrentValueAsText();
+        rightClick();
+        if (auto* again = field())
+        {
+            again->setText (p.getText (1.0f - target, 1024), false);
+            again->onEscapeKey();
+        }
+        closed();
+        if (p.getCurrentValueAsText() != before)
+            fail (where, id, "Escape changed the value");
+        if (field() != nullptr)
+            fail (where, id, "the value field stays after Escape");
+        ++typedChecked;
+    };
 
     const auto exercise = [&] (const juce::String& where, juce::Component& c, juce::RangedAudioParameter& p) {
         const auto id = p.getParameterID();
@@ -546,6 +628,7 @@ int runCheckControls (const juce::String& outPath)
             settle();
             if (std::abs (k->getValue() - p.getValue()) > 1.0e-3f)
                 fail (where, id, "the knob does not follow the host");
+            typed (where, c, p);
         }
         else if (auto* bar = dynamic_cast<AmountBar*> (&c))
         {
@@ -559,6 +642,7 @@ int runCheckControls (const juce::String& outPath)
             bar->mouseDoubleClick (mouseAt (*bar, centre, centre, false, 2));
             if (std::abs (p.getValue() - p.getDefaultValue()) > 1.0e-3f)
                 fail (where, id, "double-click did not return to the default");
+            typed (where, c, p);
         }
         else if (auto* f = dynamic_cast<Fader3D*> (&c))
         {
@@ -573,6 +657,7 @@ int runCheckControls (const juce::String& outPath)
             f->mouseDoubleClick (mouseAt (*f, b, b, false, 2));
             if (std::abs (p.getValue() - p.getDefaultValue()) > 1.0e-3f)
                 fail (where, id, "double-click did not return to the default");
+            typed (where, c, p);
         }
         else if (auto* g = dynamic_cast<KeyGroup*> (&c))
         {
@@ -672,6 +757,32 @@ int runCheckControls (const juce::String& outPath)
     canvas.closePanels();
     proc.removeListener (&gestures);
 
+    // What a hand types, beyond the parameter's own text: a bare number is in the unit the bottom of the range shows,
+    // "k" is kHz, "s" and "ms" both work on a time, a choice takes the number its name shows.
+    const std::pair<const char*, std::pair<const char*, const char*>> handTyped[] {
+        { "flt_cutoff", { "1.2k", "1.20 kHz" } },      { "flt_cutoff", { "800", "800.0 Hz" } },
+        { "flt_cutoff", { "3.5 kHz", "3.50 kHz" } },   { "fenv_a", { "20", "20 ms" } },
+        { "fenv_a", { "0.5 s", "500 ms" } },           { "fenv_a", { "1.5s", "1.50 s" } },
+        { "mix_osc1", { "45", "45 %" } },              { "mix_osc1", { "45%", "45 %" } },
+        { "flt_env_amt", { "-30", "-30 %" } },         { "amp_level", { "-12", "-12.0 dB" } },
+        { "amp_level", { "-inf", "-inf dB" } },        { "fx_reverb_decay", { "4", "4.00 s" } },
+        { "fx_echo_time", { "250", "250 ms" } },       { "osc1_freq", { "7 st", "+7 st" } },
+        { "osc1_oct", { "1", "+1" } },                 { "flt_slope", { "12", "12 dB" } },
+        { "osc1_sync", { "on", "On" } },
+    };
+    for (const auto& [id, io] : handTyped)
+    {
+        ParamLink link (state, id);
+        if (! ValueEntry::apply (link, io.first))
+            fail ("TYPED", id, juce::String ("\"") + io.first + "\" is not taken");
+        else if (link.text() != io.second)
+            fail ("TYPED", id, juce::String ("\"") + io.first + "\" shows \"" + link.text() + "\", want \"" + io.second + "\"");
+        ++typedChecked;
+    }
+    for (const char* refused : { "abc", "" })
+        if (ParamLink link (state, "flt_cutoff"); ValueEntry::apply (link, refused))
+            fail ("TYPED", "flt_cutoff", juce::String ("\"") + refused + "\" is taken");
+
     juce::StringArray missing;
     for (auto* p : proc.AudioProcessor::getParameters())
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
@@ -680,7 +791,8 @@ int runCheckControls (const juce::String& outPath)
     for (const auto& id : missing)
         fail ("-", id, "no control on any page");
     lines.insert (0, juce::String (exercised) + " controls exercised, " + juce::String (static_cast<int> (seen.size())) + " parameters covered of "
-                         + juce::String (proc.AudioProcessor::getParameters().size()) + ", " + juce::String (failures) + " failures");
+                         + juce::String (proc.AudioProcessor::getParameters().size()) + ", " + juce::String (typedChecked)
+                         + " typed values (right-click, Return, Escape), " + juce::String (failures) + " failures");
     juce::File (juce::File::getCurrentWorkingDirectory().getChildFile (outPath)).replaceWithText (lines.joinIntoString ("\n") + "\n");
     std::cout << lines[0] << std::endl;
     for (int i = 1; i < juce::jmin (lines.size(), 40); ++i)
@@ -860,8 +972,12 @@ int main (int argc, char** argv)
             if (a.startsWith ("fx") && a.substring (2).containsOnly ("0123456789") && a.length() > 2)
                 effect = a.substring (2).getIntValue();
         showParameterIds = args.contains ("ids"); // ids: SHOW PARAMETER IDS on
+        juce::String typing; // typing=<id>: the value field open on that control
+        for (const auto& a : args)
+            if (a.startsWith ("typing="))
+                typing = a.fromFirstOccurrenceOf ("=", false, false);
         return runSnapshot (args[1], args[2].getIntValue(), static_cast<float> (args[3].getDoubleValue()), args.size() >= 5 ? args[4].getIntValue() : 0,
-                            args.contains ("demo"), effect, args.contains ("fxon"));
+                            args.contains ("demo"), effect, args.contains ("fxon"), typing);
     }
     if (args.size() >= 4 && args[0] == "--profile")
         return runProfile (args[1], static_cast<float> (args[2].getDoubleValue()), args[3].getIntValue(), args.contains ("native"));

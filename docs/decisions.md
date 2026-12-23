@@ -1408,3 +1408,32 @@ Las piezas salen de `augur_knob_lab parts`: 12 PNG (tecla arriba y abajo, placa,
 | ARP | — | 1.36 – 1.48 ms |
 
 Todo queda bajo 2 ms. MAIN subió unos 0.2 ms contra la etapa 1. Las teclas no eran la causa: con la caché de teclas, la cifra no cambió.
+
+### Etapa 3: el valor escrito
+
+**Clic derecho** sobre una perilla, un fader o una barra de cantidad de la matriz abre un campo con el valor exacto.
+- El campo muestra el texto del propio parámetro, seleccionado ("1.20 kHz", "-3.0 dB").
+- Return fija lo escrito como un solo gesto para el host.
+- Escape o un clic fuera lo deja como estaba.
+- El doble clic sigue volviendo al valor por defecto.
+
+**Cómo se lee lo escrito.** Los parámetros del núcleo de AUGUR no traen `valueFromText`: JUCE leería "75 %" como 75 y lo llevaría al tope. El parámetro no se toca (los IDs y el estado quedan iguales); el campo lee la escala del texto del parámetro:
+- Con el texto en el tope del rango sabe cuántas unidades mostradas vale una unidad del valor: 100 para un 0..1 en %, 1000 para segundos mostrados en ms, 1 para Hz, dB, st o ct.
+- "k" o "kHz" multiplica por 1000; "s" vale 1000 ms, "ms" vale 1.
+- Un número sin unidad está en la unidad que muestra el fondo del rango: "800" es 800 Hz, "20" sobre un ataque es 20 ms, "4" sobre el decay del reverb es 4 s, "45" es 45 %.
+- Una elección o un switch toma su nombre ("lp", "on") o el número que muestra ("12" para "12 dB", "1" para "+1").
+- "-inf" lleva un nivel al fondo; un texto sin número ni nombre no cambia nada.
+
+**El campo del fader** es más ancho que el fader (68 px; "-12.0 dB" son 8 caracteres). Va en la sección, sobre el nombre del fader, a 3 px de los nombres de las perillas de al lado.
+
+**Comprobaciones:**
+- `--check-controls`: 328 controles, 0 fallas.
+  - En cada perilla, fader y barra: el texto del parámetro en otro valor, Return (muestra ese texto, un gesto, el campo se cierra) y Escape (nada cambia).
+  - 17 entradas a mano: "1.2k", "800", "3.5 kHz", "20", "0.5 s", "1.5s", "45", "45%", "-30", "-12", "-inf", "4", "250", "7 st", "1", "12" y "on".
+  - "abc" y un campo vacío no se toman.
+  - En total, 158 valores escritos.
+- `--check-layout`: 0 problemas.
+- 106 tests y pluginval estricto en verde.
+- `--snapshot ... typing=<id>` deja el campo abierto en la captura. Revisado en los tres temas: perilla, fader y barra.
+
+**Tiempo por cuadro.** MAIN mide 1.73 – 1.98 ms. HEAD, sin esta etapa y medido en la misma sesión, mide 1.86 – 1.98 ms. La etapa no pinta nada nuevo: la diferencia con la etapa 2 es la carga de la máquina. El margen bajo 2 ms es corto antes de la caja.

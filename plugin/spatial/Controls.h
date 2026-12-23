@@ -57,6 +57,24 @@ private:
 };
 
 //==============================================================================
+// The exact value, typed: a right-click on a knob, a fader or a matrix amount opens this field over its name, the value
+// selected in the parameter's own text ("1.20 kHz"). Return sets what was typed, read in the units the parameter shows
+// ("1.2k", "800", "45" for 45 %, "500 ms" or "0.5 s"), in one gesture; Escape or a click elsewhere leaves the value as it was.
+class ValueEntry final : public juce::TextEditor
+{
+public:
+    ValueEntry (const ParamLink& link, juce::Colour accent);
+    std::function<void()> onClose; // called once, after the field is done (the owner then removes it)
+    // Sets the parameter from typed text; false (nothing changes) if the text holds no number or choice.
+    static bool apply (ParamLink& link, const juce::String& text);
+
+private:
+    void finish (bool set);
+    ParamLink link;
+    bool done = false;
+};
+
+//==============================================================================
 namespace knobart
 {
 enum class Style;
@@ -89,6 +107,7 @@ public:
 
     void place (int cx, int cy); // centre of the knob, in the parent
     float getValue() const noexcept { return shown.target; }
+    void openValueEntry(); // the typed value field (a right-click)
     // Dimmed while another control decides (a synced LFO plays its NOTE, its RATE waits).
     std::function<bool()> dimmed;
 
@@ -118,6 +137,7 @@ private:
     float dragStart = 0.0f, dim = 0.0f;
     bool dragging = false;
     juce::SharedResourcePointer<KnobBodies> bodies;
+    std::unique_ptr<ValueEntry> entry;
     // The whole knob at rest, drawn again when its value moves.
     PixelCache still;
     float stillValue = -1.0f;
@@ -268,9 +288,11 @@ public:
     void animate (float dt) override;
 
     static constexpr float readoutWidth = 54.0f;
+    void openValueEntry(); // the typed value field over the readout (a right-click)
 
 private:
     juce::Rectangle<float> groove() const;
+    std::unique_ptr<ValueEntry> entry;
     ParamLink link;
     juce::String baseTip;
     Spring shown, hover;
@@ -279,7 +301,7 @@ private:
 };
 
 //==============================================================================
-// LEVEL: a fader in a slot, an LED ladder beside it, a machined cap.
+// LEVEL: a fader in a slot cut into the panel, a printed scale beside it, a modelled cap.
 class Fader3D final : public juce::Component, public Animated, public juce::SettableTooltipClient
 {
 public:
@@ -292,10 +314,13 @@ public:
     void mouseEnter (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
     void animate (float dt) override;
+    void openValueEntry(); // the typed value field over the name (a right-click)
 
 private:
     juce::Rectangle<float> track() const;
+    juce::Rectangle<float> labelArea() const;
     void setFromY (float y);
+    std::unique_ptr<ValueEntry> entry;
     ParamLink link;
     juce::String label;
     Accent role; // the section colour by role: it follows the theme
