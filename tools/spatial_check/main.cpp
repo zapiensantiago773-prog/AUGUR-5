@@ -273,7 +273,7 @@ int runBenchPage (const juce::String& outPath, float scale, int tab, bool native
         std::sort (costs.begin(), costs.end(), [] (const Cost& a, const Cost& b) { return a.total > b.total; });
         text << (native ? "native, " : "software, ") << themeName (static_cast<ThemeId> (th)) << ", tab " << tab << " at " << juce::String (scale, 2)
              << "x, ms per paint (mean / worst):\n";
-        for (size_t i = 0; i < juce::jmin<size_t> (8, costs.size()); ++i)
+        for (size_t i = 0; i < std::min (size_t { 8 }, costs.size()); ++i)
             text << "  " << costs[i].name << ": " << juce::String (costs[i].total / frames, 3) << " / " << juce::String (costs[i].worst, 3) << "\n";
     }
     juce::File (juce::File::getCurrentWorkingDirectory().getChildFile (outPath)).appendText (text);
