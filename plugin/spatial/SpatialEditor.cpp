@@ -3,6 +3,7 @@
 #include "../Parameters.h"
 #include "Engine/SynthParams.h"
 #include "Util/MidiValues.h"
+#include "KnobArt.h"
 
 #include <algorithm>
 namespace augur5::spatial
@@ -807,6 +808,9 @@ void Canvas::paintBackground (juce::Graphics& g)
     for (float y = 8.0f; y < h; y += 12.0f)
         for (float x = 8.0f; x < w; x += 12.0f)
             g.fillRect (x, y, 1.0f, 1.0f);
+    // The instrument's case: the header on the back rail, whose edge (with the orange light the header's rule had) steps
+    // down to the panel; the panel steps down to the strip's deck. The cheeks go on last, over everything.
+    drawCaseStep (g);
 
     // Header.
     drawAugurLogo (g, 52.0f, 22.0f);
@@ -814,14 +818,10 @@ void Canvas::paintBackground (juce::Graphics& g)
     g.setColour (t.slabEdge);
     g.fillRect (1262.0f, 32.0f, 1.0f, 40.0f);
     drawBrand (g, { 1276.0f, 24.0f, 208.0f, 52.0f }, false, juce::RectanglePlacement::xRight | juce::RectanglePlacement::yMid);
-    {
-        juce::ColourGradient rule (t.slabEdge, 52.0f, 0.0f, t.slabEdge, w - 52.0f, 0.0f, false);
-        rule.addColour (0.5, t.orange.withAlpha (t.dark ? 0.6f : 0.45f));
-        g.setGradientFill (rule);
-        g.fillRect (52.0f, 100.0f, w - 104.0f, 1.0f);
-    }
 
-    // The open page's sections.
+    // The open page's sections stand on the panel: their shadows end at its front edge (restored for the strip).
+    g.saveState();
+    g.reduceClipRegion (0, 0, width, juce::roundToInt (knobart::stepRow));
     if (tab == 0)
     {
         drawSlab (g, { 52, 116, 540, 299 }, "OSCILLATORS", t.orange);
@@ -973,8 +973,10 @@ void Canvas::paintBackground (juce::Graphics& g)
         drawCaption (g, "LOCKED GROUPS", { 840.0f, 586.0f, 200.0f, 12.0f });
     }
 
-    // Performance strip.
+    // Performance strip, on the deck under the panel's edge.
+    g.restoreState();
     drawSlab (g, { 52, 764, 1432, 224 }, {}, t.orange);
+    drawCaseShadow (g);
     drawCaption (g, "PITCH", { 68.0f, 924.0f, 50.0f, 12.0f }, juce::Justification::centred);
     drawCaption (g, "MOD", { 120.0f, 924.0f, 50.0f, 12.0f }, juce::Justification::centred);
     for (float x : { 372.0f, 1164.0f, 1390.0f })
@@ -996,10 +998,11 @@ void Canvas::paintBackground (juce::Graphics& g)
     // Footer.
     {
         LayoutScope s (nullptr, "footer");
-        drawText (g, "ANALOG SOUL  /  DIGITAL PRECISION", { 52.0f, 996.0f, 400.0f, 18.0f }, Fonts::jost (8.5f, false, 0.3f), t.caption,
+        drawText (g, "ANALOG SOUL  /  DIGITAL PRECISION", { 66.0f, 996.0f, 400.0f, 18.0f }, Fonts::jost (8.5f, false, 0.3f), t.caption,
                   juce::Justification::centredLeft);
         drawText (g, "A TONAL LAB INSTRUMENT", { 900.0f, 996.0f, 230.0f, 18.0f }, Fonts::jost (8.5f, true, 0.3f), t.caption, juce::Justification::centredRight);
     }
+    drawCaseCheeks (g);
 }
 
 //==============================================================================

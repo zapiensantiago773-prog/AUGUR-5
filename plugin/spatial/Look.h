@@ -150,6 +150,13 @@ void drawSoftShadow (juce::Graphics& g, juce::Rectangle<float> r, float corner, 
 
 // A raised section: soft elevation, lit top rim (NEON: a lit tube all round), LED and title, a light strip.
 void drawSlab (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& title, juce::Colour accent, float stripRight = -1.0f);
+// The instrument's case (KnobArt.h): the back rail under the header, higher than the panel, and the strip's deck,
+// lower, each with its lit edge and front face. Drawn on the desk, before the sections.
+void drawCaseStep (juce::Graphics& g);
+// The shadows the back rail and the panel's edge cast toward the player. After the strip's plate.
+void drawCaseShadow (juce::Graphics& g);
+// The modelled cheeks at both ends, higher than everything, in the canvas's side margins. Drawn last.
+void drawCaseCheeks (juce::Graphics& g);
 // A recessed area inside a section, with an optional small title (a control's groove has none).
 void drawWell (juce::Graphics& g, juce::Rectangle<float> r, float corner, const juce::String& title = {}, juce::Colour accent = {});
 // Dark glass screen: bezel and body (draw the content after it, then the glass).
@@ -201,6 +208,8 @@ public:
     juce::Image screw (int turn, float scale);
     // A fader's cap, faderPicture interface pixels across, centred on its footprint.
     juce::Image fader (float scale);
+    // A cheek of the case, cheekPicture interface pixels across and the canvas's height (its shadow in the picture).
+    juce::Image cheek (bool right, float scale);
 
 private:
     const juce::Image& source (const char* kind); // decoded, in the current theme

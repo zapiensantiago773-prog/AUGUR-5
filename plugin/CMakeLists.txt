@@ -74,6 +74,9 @@ juce_add_binary_data(AugurBinary
         resources/knobs/fader_white.png
         resources/knobs/fader_dark.png
         resources/knobs/fader_neon.png
+        resources/knobs/cheek_white.png        # the case's cheeks, left then right (augur_knob_lab case)
+        resources/knobs/cheek_dark.png
+        resources/knobs/cheek_neon.png
 )
 
 # The processor, and the interface in plugin/spatial (WHITE, DARK and NEON themes; D-065).

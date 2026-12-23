@@ -1437,3 +1437,45 @@ Todo queda bajo 2 ms. MAIN subió unos 0.2 ms contra la etapa 1. Las teclas no e
 - `--snapshot ... typing=<id>` deja el campo abierto en la captura. Revisado en los tres temas: perilla, fader y barra.
 
 **Tiempo por cuadro.** MAIN mide 1.73 – 1.98 ms. HEAD, sin esta etapa y medido en la misma sesión, mide 1.86 – 1.98 ms. La etapa no pinta nada nuevo: la diferencia con la etapa 2 es la carga de la máquina. El margen bajo 2 ms es corto antes de la caja.
+
+### Etapa 4: el gabinete
+
+El instrumento queda dentro de su gabinete, como en PYTHIA 32 (`466af45` allí), y el panel queda nítido. JUCE solo transforma en afín: un trapecio del panel remuestrearía el texto y los clics no caerían donde se ven. Por eso se modela el gabinete alrededor y el panel no se deforma.
+
+**Tres niveles** (constantes en `KnobArt.h`):
+- El riel trasero, con el encabezado encima, 16 px más alto. Su canto en la fila 100 lleva la luz naranja al centro que tenía la regla del encabezado, que se va.
+- El panel. Las sombras de las secciones terminan en su borde frontal, en la fila 756 (recorte).
+- La cubierta de la franja, 30 px más baja.
+- Cada borde lleva su canto con luz (el metal de las placas; en NEON, un tubo naranja o cobalto), su cara frontal oscura y su sombra hacia el músico.
+
+**Laterales.** `augur_knob_lab case` los traza con la misma cámara y las mismas luces que las perillas (27 s los tres temas; 137 a 153 KB cada PNG). Van en los márgenes de 52 px que ya existían: nada se achica.
+- Son más altos que todo: 40 px sobre el panel.
+- La vista es oblicua: un punto a una altura h se corre lean·h hacia el borde. lean va de 0.10 arriba a 0.34 abajo.
+- Los materiales aprobados:
+  - WHITE: laca blanca con canto de aluminio;
+  - DARK: aluminio grafito con canto;
+  - NEON: anodizado violeta con canto cromado y un tubo naranja en el canto interior.
+- Van en la imagen de fondo en caché, así que no cuestan por cuadro.
+
+**Ajustes en AUGUR:**
+- El pie "ANALOG SOUL / DIGITAL PRECISION" pasa de x 52 a 66, fuera de la sombra del lateral (como en PYTHIA).
+- Para el chequeo de layout, cada lateral se registra como un cuerpo, del borde de la ventana al pie de su pared (44 px). Un texto o un control a menos de 4 px cuenta como problema.
+
+**Comprobaciones:**
+- `--check-layout`: 0 problemas en los tres temas, todas las pestañas, editores de FX y paneles, con los laterales registrados.
+- `--check-controls`: 328 controles, 158 valores escritos, 0 fallas.
+- 106 tests y pluginval estricto en verde.
+- Capturas revisadas: MAIN en los tres temas (y las esquinas a 1.5x), MOD en NEON, FX en DARK, AUGURY y SETTINGS en WHITE.
+
+**Tiempo por cuadro** a 1.5x físico, en la ventana real:
+
+| Pestaña | Etapa 3 / HEAD, misma sesión | Etapa 4 |
+|---|---|---|
+| MAIN | 1.73 – 1.98 ms | 1.83 – 1.94 ms |
+| MOD | 0.84 – 1.37 ms | 1.20 – 1.27 ms |
+| ARP | 1.42 ms | 1.42 – 1.43 ms |
+
+Todo queda bajo 2 ms y el gabinete no cambia el costo.
+- Por control (`--profile`, render por software, 1.5x), lo que más cuesta en MAIN es el horizonte (6.1 ms, con su propio hilo) y las pantallas que se mueven: medidores de voces 2.3 ms, filtro 2.0 ms.
+- La barra de pestañas cuesta 2.4 ms, pero solo repinta al deslizar.
+- Si hace falta más margen, el lugar es ahí, no en el gabinete.

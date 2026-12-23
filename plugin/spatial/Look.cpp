@@ -651,6 +651,110 @@ void drawSlab (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& 
     }
 }
 
+namespace
+{
+// A tube of light along a line (NEON), as drawSlab lights a section's edge.
+void drawTube (juce::Graphics& g, juce::Line<float> line, juce::Colour c, float strength)
+{
+    g.setColour (c.withAlpha (0.06f * strength));
+    g.drawLine (line, 9.0f);
+    g.setColour (c.withAlpha (0.16f * strength));
+    g.drawLine (line, 4.0f);
+    g.setColour (c.brighter (0.15f).withAlpha (0.9f * strength));
+    g.drawLine (line, 1.4f);
+}
+
+// A level's front edge, from `edge` (its rounded top, catching the light) down its front face to `foot`: the face looks
+// at the player, away from the studio's lights (darker toward its foot). The edge is the plates' bare metal (NEON: a
+// tube); `accent`: a light along the middle of the edge, as the header's rule had.
+void drawLevelEdge (juce::Graphics& g, float edge, float foot, bool accent)
+{
+    const auto& t = theme();
+    const float w = knobart::caseWidth;
+    g.setGradientFill (juce::ColourGradient (t.shadow.withAlpha (t.dark ? 0.45f : 0.10f), 0.0f, edge, t.shadow.withAlpha (t.dark ? 0.78f : 0.22f), 0.0f, foot, false));
+    g.fillRect (0.0f, edge, w, foot - edge);
+    g.setColour (t.shadow.withAlpha (t.dark ? 0.85f : 0.25f));
+    g.fillRect (0.0f, foot - 0.8f, w, 0.8f);
+    if (t.neon)
+    {
+        drawTube (g, { 0.0f, edge - 0.6f, w, edge - 0.6f }, accent ? t.orange : t.cobalt, accent ? 0.8f : 0.55f);
+        return;
+    }
+    const auto c = t.slabRim.withAlpha (1.0f);
+    g.setGradientFill (juce::ColourGradient (c.withAlpha (0.0f), 0.0f, edge - 2.4f, c.withAlpha (0.5f), 0.0f, edge - 0.6f, false));
+    g.fillRect (0.0f, edge - 2.4f, w, 1.8f);
+    g.setColour (c.withAlpha (0.22f));
+    g.fillRect (0.0f, edge - 0.6f, w, 1.0f);
+    if (accent)
+    {
+        juce::ColourGradient line (t.orange.withAlpha (0.0f), 0.0f, 0.0f, t.orange.withAlpha (0.0f), w, 0.0f, false);
+        line.addColour (0.5, t.orange.withAlpha (t.dark ? 0.75f : 0.55f));
+        g.setGradientFill (line);
+        g.fillRect (0.0f, edge - 1.4f, w, 1.0f);
+    }
+}
+} // namespace
+
+void drawCaseStep (juce::Graphics& g)
+{
+    const auto& t = theme();
+    const float w = knobart::caseWidth, h = knobart::caseHeight;
+    // The back rail (the header on it): higher, nearer the studio's light.
+    g.setColour (juce::Colours::white.withAlpha (t.dark ? 0.022f : 0.12f));
+    g.fillRect (0.0f, 0.0f, w, knobart::backRow);
+    drawLevelEdge (g, knobart::backRow, knobart::backRow + knobart::backFace(), true);
+    // The strip's deck: lower than the panel, under its edge, a little darker.
+    const float edge = knobart::stepRow, foot = edge + knobart::stepFace();
+    g.setColour (t.shadow.withAlpha (t.dark ? 0.18f : 0.05f));
+    g.fillRect (0.0f, foot, w, h - foot);
+    drawLevelEdge (g, edge, foot, false);
+}
+
+void drawCaseShadow (juce::Graphics& g)
+{
+    // A higher level's shadow falls a little way toward the player: the back rail's across the panel (and the top of
+    // its sections), the panel's across the strip.
+    const auto& t = theme();
+    for (const float foot : { knobart::backRow + knobart::backFace(), knobart::stepRow + knobart::stepFace() })
+    {
+        const float reach = foot < 500.0f ? 14.0f : 18.0f;
+        g.setGradientFill (juce::ColourGradient (t.shadow.withAlpha (t.dark ? 0.5f : 0.14f), 0.0f, foot, t.shadow.withAlpha (0.0f), 0.0f, foot + reach, false));
+        g.fillRect (0.0f, foot, knobart::caseWidth, reach);
+    }
+}
+
+void drawCaseCheeks (juce::Graphics& g)
+{
+    const auto& t = theme();
+    juce::SharedResourcePointer<ModelArt> art;
+    const float scale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    const float w = knobart::caseWidth, h = knobart::caseHeight;
+    for (const bool right : { false, true })
+    {
+        {
+            // For the layout check: the cheek, from the window's edge to its inner wall's foot, covers what is under it.
+            LayoutScope scope (nullptr, right ? "case cheek right" : "case cheek left");
+            recordShape ({ right ? w - knobart::cheekFoot : 0.0f, 0.0f, knobart::cheekFoot, h });
+        }
+        // The room round the instrument, where the cheeks close in toward the back.
+        const float room = knobart::cheekFoot - knobart::cheekTop + 2.0f;
+        g.setGradientFill (juce::ColourGradient (t.deskBottom.darker (0.6f), 0.0f, 0.0f, juce::Colours::black, 0.0f, h, false));
+        g.fillRect (right ? w - room : 0.0f, 0.0f, room, h);
+        const auto picture = art->cheek (right, scale);
+        if (! picture.isValid())
+            continue;
+        const float left = right ? std::round ((w - knobart::cheekPicture) * scale) : 0.0f;
+        g.setOpacity (1.0f);
+        g.drawImageTransformed (picture, juce::AffineTransform::translation (left, 0.0f).scaled (1.0f / scale));
+        if (t.neon)
+        {
+            // NEON: a tube along each cheek's inner top edge, its colour's light on the panel beside it.
+            const float top = knobart::cheekInnerTopAt (0.0f) - 1.0f, bottom = knobart::cheekInnerTopAt (h) - 1.0f;
+            drawTube (g, right ? juce::Line<float> (w - top, 0.0f, w - bottom, h) : juce::Line<float> (top, 0.0f, bottom, h), t.orange, 0.7f);
+        }
+    }
+}
+
 void drawWell (juce::Graphics& g, juce::Rectangle<float> r, float corner, const juce::String& title, juce::Colour accent)
 {
     const auto& t = theme();
@@ -940,6 +1044,21 @@ juce::Image ModelArt::fader (float scale)
         return {};
     const int px = juce::roundToInt (knobart::faderPicture * scale);
     return fitted.emplace (id, juce::NativeImageType().convert (areaScaled (picture, picture.getBounds(), px, px))).first->second;
+}
+
+juce::Image ModelArt::cheek (bool right, float scale)
+{
+    const auto id = sizeKey ("cheek", right ? 1 : 0, 0, 0, scale);
+    if (auto found = fitted.find (id); found != fitted.end())
+        return found->second;
+    const auto& both = source ("cheek");
+    if (! both.isValid())
+        return {};
+    const int w = both.getWidth() / 2;
+    return fitted
+        .emplace (id, juce::NativeImageType().convert (areaScaled (both, { right ? w : 0, 0, w, both.getHeight() }, juce::roundToInt (knobart::cheekPicture * scale),
+                                                                   juce::roundToInt (knobart::caseHeight * scale))))
+        .first->second;
 }
 
 void PixelCache::draw (juce::Graphics& g, juce::Point<float> at, int width, int height, const std::function<void (juce::Graphics&)>& paint)
