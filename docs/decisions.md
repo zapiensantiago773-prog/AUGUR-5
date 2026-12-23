@@ -1297,3 +1297,75 @@ En cada camino compara los 223 parámetros, el nombre del preset, el orden de lo
   - la revisión de perillas, osciladores y fase de D-070, con sus errores de medición.
 
   La tarea dice lo que cada proyecto ya tiene: `host_check`, `--wiring`, la instalación de packs y, en MANTIS, el arreglo de la cola.
+
+## D-072 · El instrumento modelado en 3D, como el de PYTHIA 32 (2026-12-23)
+
+Tarea de la sesión de PYTHIA 32 (`TAREA_GABINETE_3D_DESDE_PYTHIA/TAREA.md`). El usuario pidió "que el GUI sea muy parecido al de PYTHIA en 3D". Solo cambia la interfaz: el sonido, los parámetros, los presets y el estado no se tocan.
+
+**La herramienta.** `tools/knob_lab` (`augur_knob_lab`) es el trazador de rayos de PYTHIA, copiado y adaptado a AUGUR. No se compila contra la carpeta de PYTHIA. Trabaja así:
+- traza campos de distancia (SDF), con 4×4 muestras por píxel;
+- ilumina con un estudio de luces: caja suave, tira de luz y contraluz;
+- sombrea los recubrimientos con GGX y el metal torneado o cepillado con Ward anisotrópico;
+- agrega oclusión ambiental y la sombra suave de cada pieza.
+
+Las constantes que comparte con la interfaz están en `plugin/spatial/KnobArt.h`: la cámara a 24°, la geometría de cada estilo y las piezas.
+
+Comandos nuevos:
+- `sheet`: la hoja de perillas por acabado. Cada estilo sale con la línea en el color de su sección y con la línea neutra.
+- `cases`: los laterales candidatos de cada tema, puestos sobre una captura real de ese tema.
+
+**Acabados que eligió el usuario** con la hoja y los tableros:
+
+| Tema | Perillas | Gabinete (laterales) |
+|---|---|---|
+| WHITE | cuerpo blanco satinado, tapa de aluminio torneado | laca blanca, canto interior de aluminio |
+| DARK | cuerpo grafito, tapa de aluminio torneado | aluminio grafito cepillado a lo largo, canto pulido |
+| NEON | aluminio anodizado violeta, tapa de acero violeta | aluminio anodizado violeta, canto pulido |
+
+- **La línea** va en el color de la sección: naranja en OSC A, azul en OSC B, verde en LFO. Es pintura, no luz.
+- **Sin madera.** El instrumento de referencia tiene laterales de madera, y la nota legal no deja copiar sus materiales.
+- **Opciones descartadas:**
+  - en WHITE: la perilla toda de metal, el aluminio satinado y el mineral blanco;
+  - en DARK: el negro con canto naranja;
+  - en NEON: el vidrio negro con canto magenta. Este canto y el naranja se leían como una línea encendida.
+
+**Medido al portar:**
+- El estudio de luces de PYTHIA está hecho para paneles oscuros. Bajo esa luz, una capa blanca llega a lo sumo a `cb` y se ve gris.
+- Por eso el ajuste por bisección (`fitted`) ahora deja que una capa refleje hasta 2.5 veces su luz. Es la exposición del estudio para un instrumento blanco y se aplica solo a esas capas.
+- Así la tecla y la placa de WHITE dan `ffffff` exacto, y el cuerpo blanco de la perilla da `f1f3f6`, el blanco del escritorio.
+
+### Etapa 1: perillas
+
+- **`LedKnob` ya no tiene anillo de LEDs.** La clase conserva el nombre, como en PYTHIA.
+- **Estilo por tamaño** (`styleFor`):
+  - TURRET en las chicas (34 y 36 px);
+  - KNURL en las medianas (40 a 48);
+  - SKIRT en las grandes (58 y 64).
+- **Nada se achica.**
+  - El cuerpo mide lo que medía el domo.
+  - Donde estaba el anillo va una escala impresa de 11 marcas, de 1.13 a 1.27 radios. Ocupa el mismo lugar que el anillo.
+  - En una perilla bipolar, la marca del centro es la más larga.
+- **La línea** se pinta en tiempo real con la misma cámara, en el color de la sección y con 1.5 px de ancho mínimo.
+- **El cuerpo** viene de las imágenes del trazador:
+  - KNURL: 6 cuadros por diente, de 40 dientes;
+  - SKIRT: 8 cuadros por diente, de 32 dientes;
+  - TURRET: 1 cuadro, porque es liso.
+  - `KnobBodies` las reduce por área a cada tamaño y densidad, y las guarda en caché.
+- **La perilla en reposo** queda en una imagen. Se vuelve a dibujar cuando su valor se mueve (`PixelCache::invalidate`).
+- **Imágenes:** 9 PNG en `plugin/resources/knobs` (3 estilos × 3 temas), 535 KB en total. El render tarda 25 s.
+
+**Comprobaciones:**
+- `--check-layout`: 0 problemas.
+- `--check-controls`: 328 controles, 221 de 223 parámetros, 0 fallas.
+- 106 tests y pluginval estricto en verde.
+- `git diff --stat`: solo la interfaz, sus imágenes, la herramienta y su target.
+
+**Tiempo por cuadro** en la ventana real (`--ui-load 12 1.2 <pestaña> 1` con `AUGUR_SPATIAL_FRAMES`). Es 1.5x físico, con el acorde sonando; se toman los últimos 150 cuadros, en dos corridas, en ms de media:
+
+| Pestaña | Antes (domo y anillo) | Después (perilla modelada) |
+|---|---|---|
+| MAIN | 1.54 – 2.99 | 1.45 – 1.47 |
+| MOD | 0.87 – 1.29 | 0.87 – 1.01 |
+| FX | 1.51 – 1.53 | 1.56 – 1.66 |
+
+El costo no cambió. El "whole canvas" de `--bench` no sirve para comparar: pinta en una imagen de software las imágenes nativas en caché, y eso solo pasa en esa prueba.

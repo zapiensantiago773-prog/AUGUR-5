@@ -4,6 +4,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <array>
+
 namespace augur5::spatial
 {
 
@@ -55,15 +57,37 @@ private:
 };
 
 //==============================================================================
-// A ceramic dome in a recessed well with an LED ring around it (lit segments glow) and an emissive pointer. Drag up
-// and down (Shift: fine), wheel, double-click: default. The name shows the exact value while the hand is on it.
+namespace knobart
+{
+enum class Style;
+}
+
+// The knobs' bodies as pictures at each size drawn (KnobArt.h, augur_knob_lab assets); shared by every knob, message
+// thread.
+class KnobBodies
+{
+public:
+    ~KnobBodies();
+    // The pictures of a style's body across one repeat of its grip, `pixels` across the knob; nullptr if missing.
+    const std::vector<juce::Image>* frames (knobart::Style, ThemeId, float pixels);
+
+private:
+    std::array<juce::Image, 3 * numThemes> rows; // decoded, by style and theme
+    std::map<int, std::vector<juce::Image>> sized;
+};
+// As on an instrument: the large knobs with a skirt, the middle sizes knurled, the small ones turrets.
+knobart::Style styleFor (int diameter);
+
+// A modelled knob (KnobArt.h: a turret, a knurled knob or a skirted one, by size) with a scale printed round it and a
+// fine line on its top in the section colour; no lights on it (the class keeps its name from the LED ring it had).
+// Drag up and down (Shift: fine), wheel, double-click: default. The name shows the exact value while the hand is on it.
 class LedKnob final : public juce::Component, public Animated, public juce::SettableTooltipClient
 {
 public:
     LedKnob (APVTS& state, const juce::String& paramId, const juce::String& name, int diameter, juce::Colour accent, bool bipolar = false,
              float labelWidth = 0.0f);
 
-    void place (int cx, int cy); // centre of the dome, in the parent
+    void place (int cx, int cy); // centre of the knob, in the parent
     float getValue() const noexcept { return shown.target; }
     // Dimmed while another control decides (a synced LFO plays its NOTE, its RATE waits).
     std::function<bool()> dimmed;
@@ -81,7 +105,8 @@ public:
 
 private:
     juce::Point<float> centre() const;
-    void drawDome (juce::Graphics& g) const;
+    juce::Rectangle<float> labelArea() const;
+    void paintKnob (juce::Graphics& g);
 
     ParamLink link;
     juce::String name;
@@ -92,7 +117,10 @@ private:
     Spring shown, hover, touch;
     float dragStart = 0.0f, dim = 0.0f;
     bool dragging = false;
-    PixelCache dome;
+    juce::SharedResourcePointer<KnobBodies> bodies;
+    // The whole knob at rest, drawn again when its value moves.
+    PixelCache still;
+    float stillValue = -1.0f;
 };
 
 //==============================================================================

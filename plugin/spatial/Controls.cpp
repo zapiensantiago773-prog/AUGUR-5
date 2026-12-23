@@ -1,5 +1,8 @@
 #include "Controls.h"
 
+#include "AugurBinary.h"
+#include "KnobArt.h"
+
 #include <cmath>
 
 namespace augur5::spatial
@@ -124,6 +127,45 @@ void ParamLink::setIndex (int step)
 }
 
 //==============================================================================
+// The knobs' bodies (KnobArt.h): the pictures the ray tracer made, at each size the interface draws them, ready for
+// the platform's renderer. Message thread.
+KnobBodies::~KnobBodies() = default;
+
+const std::vector<juce::Image>* KnobBodies::frames (knobart::Style style, ThemeId themeId, float pixels)
+{
+    const int s = static_cast<int> (style), th = static_cast<int> (themeId);
+    const auto& geo = knobart::geometry[s];
+    // The pictures' side at this size: a picture spans 2 halfExtent units, the knob 2 radius.
+    const int side = juce::jmax (8, juce::roundToInt (pixels * knobart::halfExtent / geo.radius));
+    const auto key = (s * numThemes + th) * 4096 + side;
+    if (auto found = sized.find (key); found != sized.end())
+        return &found->second;
+
+    auto& row = rows[static_cast<size_t> (s * numThemes + th)];
+    if (! row.isValid())
+    {
+        const juce::String name = juce::String ("knob_") + geo.name + "_" + knobart::themeNames[th] + "_png";
+        int size = 0;
+        if (const auto* data = AugurBinary::getNamedResource (name.toRawUTF8(), size); data != nullptr)
+            row = juce::SoftwareImageType().convert (juce::ImageFileFormat::loadFrom (data, static_cast<size_t> (size))
+                                                         .convertedToFormat (juce::Image::ARGB));
+        if (! row.isValid())
+            return nullptr;
+    }
+    std::vector<juce::Image> out;
+    const int picture = geo.picture;
+    for (int f = 0; f * picture < row.getWidth(); ++f)
+        out.push_back (juce::NativeImageType().convert (areaScaled (row, { f * picture, 0, picture, picture }, side, side)));
+    return &sized.emplace (key, std::move (out)).first->second;
+}
+
+knobart::Style styleFor (int diameter)
+{
+    // AUGUR's sizes: 34 and 36 small, 40 to 48 middle, 58 and 64 large.
+    return diameter >= 56 ? knobart::Style::skirt : (diameter >= 40 ? knobart::Style::knurl : knobart::Style::turret);
+}
+
+//==============================================================================
 // LedKnob
 
 LedKnob::LedKnob (APVTS& state, const juce::String& paramId, const juce::String& n, int diameter, juce::Colour c, bool bi, float labelWidth)
@@ -145,48 +187,35 @@ void LedKnob::place (int cx, int cy)
 
 juce::Point<float> LedKnob::centre() const { return { static_cast<float> (getWidth()) * 0.5f, static_cast<float> (d) * 0.5f + 16.0f }; }
 
+juce::Rectangle<float> LedKnob::labelArea() const
+{
+    return { (static_cast<float> (getWidth()) - labelW) * 0.5f, static_cast<float> (d) + 29.0f, labelW, 18.0f };
+}
+
 bool LedKnob::hitTest (int x, int y)
 {
     const auto p = juce::Point<float> (static_cast<float> (x), static_cast<float> (y));
     if (p.getDistanceFrom (centre()) <= static_cast<float> (d) * 0.5f + 10.0f)
         return true;
-    const juce::Rectangle<float> labelArea ((static_cast<float> (getWidth()) - labelW) * 0.5f, static_cast<float> (d) + 29.0f, labelW, 18.0f);
-    return labelArea.contains (p);
-}
-
-void LedKnob::drawDome (juce::Graphics& g) const
-{
-    const auto& t = theme();
-    const float r = static_cast<float> (d) * 0.5f;
-    const juce::Point<float> c (r + 6.0f, r + 6.0f);
-    // Contact shadow: the dome sits on the panel.
-    g.setColour (t.shadow.withAlpha (juce::jmin (0.9f, 0.08f * t.shadowStrength)));
-    g.fillEllipse (c.x - r, c.y - r + r * 0.24f, r * 2.0f, r * 2.0f);
-    g.setColour (t.shadow.withAlpha (juce::jmin (0.9f, 0.14f * t.shadowStrength)));
-    g.fillEllipse (c.x - r * 0.94f, c.y - r * 0.94f + r * 0.12f, r * 1.88f, r * 1.88f);
-    // Side wall, lit from the top left.
-    juce::ColourGradient body (t.domeHi, c.x - r * 0.35f, c.y - r * 0.55f, t.domeLo, c.x + r * 0.6f, c.y + r * 1.1f, true);
-    body.addColour (0.45, t.domeMid);
-    g.setGradientFill (body);
-    g.fillEllipse (c.x - r, c.y - r, r * 2.0f, r * 2.0f);
-    // Chamfer: light on the upper edge, shade on the lower.
-    g.setGradientFill (juce::ColourGradient (t.domeRim.withAlpha (t.dark ? 0.6f : 1.0f), 0.0f, c.y - r, t.shadow.withAlpha (t.dark ? 0.6f : 0.22f), 0.0f,
-                                             c.y + r, false));
-    g.drawEllipse (c.x - r + 0.75f, c.y - r + 0.75f, r * 2.0f - 1.5f, r * 2.0f - 1.5f, 1.5f);
-    // The machined top: a flatter disc, its edge cut so it catches light at the bottom.
-    const float cr = r * 0.74f;
-    g.setGradientFill (juce::ColourGradient (t.domeHi, 0.0f, c.y - cr, t.domeMid.interpolatedWith (t.domeLo, t.dark ? 0.25f : 0.16f), 0.0f, c.y + cr, false));
-    g.fillEllipse (c.x - cr, c.y - cr, cr * 2.0f, cr * 2.0f);
-    g.setGradientFill (juce::ColourGradient (t.shadow.withAlpha (t.dark ? 0.5f : 0.13f), 0.0f, c.y - cr, t.domeRim.withAlpha (t.dark ? 0.35f : 0.95f), 0.0f,
-                                             c.y + cr, false));
-    g.drawEllipse (c.x - cr, c.y - cr, cr * 2.0f, cr * 2.0f, 1.0f);
-    // Specular highlight.
-    g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (t.dark ? 0.2f : 0.85f), c.x - r * 0.3f, c.y - r * 0.48f,
-                                             juce::Colours::white.withAlpha (0.0f), c.x - r * 0.3f + r * 0.5f, c.y - r * 0.48f, true));
-    g.fillEllipse (c.x - r * 0.78f, c.y - r * 0.82f, r * 0.96f, r * 0.62f);
+    return labelArea().contains (p);
 }
 
 void LedKnob::paint (juce::Graphics& g)
+{
+    if (dragging || hover.value > 0.01f || touch.value > 0.01f || shown.moving())
+    {
+        paintKnob (g);
+        return;
+    }
+    if (shown.value != stillValue)
+    {
+        still.invalidate();
+        stillValue = shown.value;
+    }
+    still.draw (g, {}, getWidth(), getHeight(), [this] (juce::Graphics& cg) { paintKnob (cg); });
+}
+
+void LedKnob::paintKnob (juce::Graphics& g)
 {
     LayoutScope scope (this, "knob " + name);
     const auto accent = role.get();
@@ -195,70 +224,68 @@ void LedKnob::paint (juce::Graphics& g)
     const float r = static_cast<float> (d) * 0.5f;
     recordShape ({ c.x - r - 8.5f, c.y - r - 8.5f, (r + 8.5f) * 2.0f, (r + 8.5f) * 2.0f });
 
-    // The well around the dome (ambient occlusion).
-    {
-        juce::ColourGradient ao (t.shadow.withAlpha (t.dark ? 0.75f : 0.2f), c.x, c.y, t.shadow.withAlpha (0.0f), c.x + r + 7.0f, c.y, true);
-        ao.addColour (r / (r + 7.0f), t.shadow.withAlpha (t.dark ? 0.75f : 0.2f));
-        g.setGradientFill (ao);
-        g.fillEllipse (c.x - r - 7.0f, c.y - r - 7.0f, (r + 7.0f) * 2.0f, (r + 7.0f) * 2.0f);
-    }
+    // The knob: a modelled body (KnobArt.h) on the panel, its printed scale around it, the line on its top. No light.
+    const auto style = styleFor (d);
+    const auto& geo = knobart::geometry[static_cast<int> (style)];
+    const float unit = r / geo.radius; // pixels per unit of the model
+    const float tilt = deg (knobart::tiltDegrees), lean = std::cos (tilt), rise = std::sin (tilt);
+    const float zc = geo.height * knobart::centreHeight;
+    const auto project = [&] (float x, float y, float z) { return juce::Point<float> (c.x + x * unit, c.y - (y * lean + (z - zc) * rise) * unit); };
 
-    // LED ring.
-    const int n = d >= 52 ? 27 : (d >= 40 ? 21 : 17);
-    const float R = r + 5.2f;
-    const float segLen = d >= 40 ? 4.0f : 3.2f, segW = d >= 40 ? 2.4f : 2.0f;
-    const float v = shown.value;
-    const float from = bipolar ? 0.5f : 0.0f;
-    const float lo = juce::jmin (from, v), hi = juce::jmax (from, v);
-    const float boost = 1.0f + 0.4f * touch.value;
-    for (int i = 0; i < n; ++i)
+    // The scale printed on the panel: eleven ticks, the ends and the middle longer (a bipolar knob's middle longest).
     {
-        const float f = static_cast<float> (i) / static_cast<float> (n - 1);
-        const float a = deg (-135.0f + 270.0f * f);
-        const float dist = juce::jmax (0.0f, lo - f, f - hi) * static_cast<float> (n - 1);
-        const float lit = juce::jlimit (0.0f, 1.0f, 1.0f - dist);
-        const juce::Point<float> pos (c.x + R * std::sin (a), c.y - R * std::cos (a));
-        if (lit > 0.02f)
-            drawGlow (g, pos, segLen * 2.4f, accent, (t.dark ? 0.6f : 0.32f) * lit * boost);
-        juce::Path seg;
-        seg.addRoundedRectangle (-segW * 0.5f, -segLen * 0.5f, segW, segLen, segW * 0.5f);
-        g.setColour (t.ledOff.interpolatedWith (accent, lit));
-        g.fillPath (seg, juce::AffineTransform::rotation (a).translated (pos));
-        if (t.dark && lit > 0.5f)
+        juce::Path ticks;
+        for (int k = 0; k <= 10; ++k)
         {
-            juce::Path core;
-            core.addRoundedRectangle (-segW * 0.22f, -segLen * 0.3f, segW * 0.44f, segLen * 0.6f, segW * 0.22f);
-            g.setColour (juce::Colours::white.withAlpha (0.45f * lit));
-            g.fillPath (core, juce::AffineTransform::rotation (a).translated (pos));
+            const float a = deg (-135.0f + 27.0f * static_cast<float> (k));
+            const float reach = bipolar && k == 5 ? 1.32f : (k % 5 == 0 ? 1.27f : 1.21f);
+            const float r0 = 1.13f * geo.radius / 0.96f, r1 = reach * geo.radius / 0.96f;
+            const auto p0 = project (r0 * std::sin (a), r0 * std::cos (a), 0.0f), p1 = project (r1 * std::sin (a), r1 * std::cos (a), 0.0f);
+            ticks.addLineSegment ({ p0, p1 }, d >= 46 ? 1.3f : 1.1f);
         }
+        g.setColour (t.label.withAlpha (t.dark ? 0.42f : 0.55f));
+        g.fillPath (ticks);
     }
 
-    // The dome (drawn once, then copied).
-    dome.draw (g, { c.x - r - 6.0f, c.y - r - 6.0f }, d + 12, d + 14, [this] (juce::Graphics& cg) { drawDome (cg); });
-    if (hover.value > 0.01f)
+    const float v = shown.value;
+    const float turn = deg (135.0f - 270.0f * v); // counter-clockwise, as the model turns
+    const float scale = juce::jlimit (1.0f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    if (const auto* frames = bodies->frames (style, themeId(), static_cast<float> (d) * scale); frames != nullptr && ! frames->empty())
     {
-        g.setColour (accent.withAlpha (0.5f * hover.value));
-        g.drawEllipse (c.x - r - 1.3f, c.y - r - 1.3f, r * 2.0f + 2.6f, r * 2.0f + 2.6f, 1.3f);
+        int frame = 0;
+        if (geo.symmetry > 0)
+        {
+            const float repeat = 2.0f * juce::MathConstants<float>::pi / static_cast<float> (geo.symmetry);
+            const float phase = std::fmod (std::fmod (turn, repeat) + repeat, repeat) / repeat;
+            frame = juce::roundToInt (phase * static_cast<float> (frames->size())) % static_cast<int> (frames->size());
+        }
+        const auto& img = (*frames)[static_cast<size_t> (frame)];
+        const float side = static_cast<float> (img.getWidth()) / scale;
+        g.setOpacity (1.0f);
+        g.drawImageTransformed (img, juce::AffineTransform::scale (1.0f / scale).translated (c.x - side * 0.5f, c.y - side * 0.5f));
     }
 
-    // The pointer gives light.
-    const float angle = deg (-135.0f + 270.0f * v);
-    const float pw = d >= 40 ? 3.0f : 2.4f;
-    juce::Path glowLine, pointer;
-    glowLine.addRoundedRectangle (-pw * 1.6f, -r * 0.74f, pw * 3.2f, r * 0.52f, pw * 1.6f);
-    pointer.addRoundedRectangle (-pw * 0.5f, -r * 0.7f, pw, r * 0.44f, pw * 0.5f);
-    const auto xf = juce::AffineTransform::rotation (angle).translated (c);
-    g.setColour (accent.withAlpha ((t.dark ? 0.35f : 0.18f) * boost));
-    g.fillPath (glowLine, xf);
-    g.setColour (t.dark ? emissive (accent) : accent);
-    g.fillPath (pointer, xf);
+    // The line on the top, painted (or engraved and filled) in the section colour, turned with the value.
+    {
+        const float half = juce::jmax (geo.pointerHalfWidth, 0.75f / unit);
+        const float cs = std::cos (turn), sn = std::sin (turn);
+        const auto corner = [&] (float x, float y) { return project (x * cs - y * sn, x * sn + y * cs, geo.pointerZ); };
+        juce::Path line;
+        line.startNewSubPath (corner (-half, geo.pointerFrom));
+        line.lineTo (corner (half, geo.pointerFrom));
+        line.lineTo (corner (half, geo.pointerTo));
+        line.lineTo (corner (-half, geo.pointerTo));
+        line.closeSubPath();
+        g.setColour (accent);
+        g.fillPath (line);
+    }
 
     // The name, or the exact value while the hand is on it.
-    const juce::Rectangle<float> labelArea ((static_cast<float> (getWidth()) - labelW) * 0.5f, static_cast<float> (d) + 29.0f, labelW, 18.0f);
+    const auto area = labelArea();
     if ((hover.value > 0.5f || dragging) && ! recording)
-        drawText (g, link.text(), labelArea, Fonts::mono (9.5f), t.dark ? emissive (accent) : accent.darker (0.38f), juce::Justification::centredTop);
+        drawText (g, link.text(), area, Fonts::mono (9.5f), t.dark ? emissive (accent) : accent.darker (0.38f), juce::Justification::centredTop);
     else
-        drawText (g, name, labelArea, d <= 36 ? Fonts::jost (8.5f, true, 0.08f) : Fonts::jost (9.5f, true, 0.12f), t.label, juce::Justification::centredTop);
+        drawText (g, name, area, d <= 36 ? Fonts::jost (8.5f, true, 0.08f) : Fonts::jost (9.5f, true, 0.12f), t.label, juce::Justification::centredTop);
 }
 
 void LedKnob::mouseEnter (const juce::MouseEvent&) { hover.target = 1.0f; }

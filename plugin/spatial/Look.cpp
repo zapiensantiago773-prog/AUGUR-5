@@ -768,6 +768,43 @@ void drawBrand (juce::Graphics& g, juce::Rectangle<float> area, bool stacked, ju
         d->drawWithin (g, area, placement, 1.0f);
 }
 
+// The modelled parts' pictures (KnobArt.h), brought to the display's density.
+juce::Image areaScaled (const juce::Image& source, juce::Rectangle<int> area, int width, int height)
+{
+    width = juce::jmax (1, width);
+    height = juce::jmax (1, height);
+    if (width >= area.getWidth() || height >= area.getHeight())
+        return juce::SoftwareImageType().convert (source.getClippedImage (area).rescaled (width, height, juce::Graphics::highResamplingQuality));
+    // Each pixel the average of the pixels it covers (premultiplied).
+    juce::Image out (juce::Image::ARGB, width, height, true, juce::SoftwareImageType());
+    const juce::Image::BitmapData in (source, juce::Image::BitmapData::readOnly);
+    juce::Image::BitmapData result (out, juce::Image::BitmapData::writeOnly);
+    const double kx = static_cast<double> (area.getWidth()) / width, ky = static_cast<double> (area.getHeight()) / height;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+        {
+            const double x0 = x * kx, x1 = (x + 1) * kx, y0 = y * ky, y1 = (y + 1) * ky;
+            double sum[4] {};
+            for (int sy = static_cast<int> (y0); sy < juce::jmin (area.getHeight(), static_cast<int> (std::ceil (y1))); ++sy)
+            {
+                const double wy = juce::jmin (y1, sy + 1.0) - juce::jmax (y0, static_cast<double> (sy));
+                for (int sx = static_cast<int> (x0); sx < juce::jmin (area.getWidth(), static_cast<int> (std::ceil (x1))); ++sx)
+                {
+                    const double w = wy * (juce::jmin (x1, sx + 1.0) - juce::jmax (x0, static_cast<double> (sx)));
+                    const auto* px = reinterpret_cast<const juce::PixelARGB*> (in.getPixelPointer (area.getX() + sx, area.getY() + sy));
+                    sum[0] += w * px->getAlpha();
+                    sum[1] += w * px->getRed();
+                    sum[2] += w * px->getGreen();
+                    sum[3] += w * px->getBlue();
+                }
+            }
+            const double n = kx * ky;
+            const auto byte = [n] (double v) { return static_cast<juce::uint8> (juce::jlimit (0, 255, juce::roundToInt (v / n))); };
+            reinterpret_cast<juce::PixelARGB*> (result.getPixelPointer (x, y))->setARGB (byte (sum[0]), byte (sum[1]), byte (sum[2]), byte (sum[3]));
+        }
+    return out;
+}
+
 void PixelCache::draw (juce::Graphics& g, juce::Point<float> at, int width, int height, const std::function<void (juce::Graphics&)>& paint)
 {
     if (recording)

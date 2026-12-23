@@ -53,6 +53,15 @@ juce_add_binary_data(AugurBinary
         resources/brand/tonal_lab/tonal-lab-logo-horizontal-dark-bg.svg
         resources/brand/tonal_lab/tonal-lab-logo-stacked-dark-bg.svg
         resources/brand/tonal_lab/tonal-lab-mark-brand.svg
+        resources/knobs/knob_turret_white.png  # the knobs' bodies, modelled (augur_knob_lab assets, KnobArt.h)
+        resources/knobs/knob_turret_dark.png
+        resources/knobs/knob_turret_neon.png
+        resources/knobs/knob_knurl_white.png
+        resources/knobs/knob_knurl_dark.png
+        resources/knobs/knob_knurl_neon.png
+        resources/knobs/knob_skirt_white.png
+        resources/knobs/knob_skirt_dark.png
+        resources/knobs/knob_skirt_neon.png
 )
 
 # The processor, and the interface in plugin/spatial (WHITE, DARK and NEON themes; D-065).
@@ -164,6 +173,14 @@ target_link_libraries(augur_spatial_check PRIVATE
 if(MSVC)
     target_compile_options(augur_spatial_check PRIVATE /utf-8)
 endif()
+
+# The modelled hardware: knobs, keys, plates and the case ray traced into the interface's pictures
+# (tools/knob_lab, plugin/spatial/KnobArt.h). A look development tool: the plugin only reads its PNG files.
+juce_add_console_app(augur_knob_lab PRODUCT_NAME "augur_knob_lab")
+target_sources(augur_knob_lab PRIVATE ${CMAKE_SOURCE_DIR}/tools/knob_lab/main.cpp)
+target_include_directories(augur_knob_lab PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/spatial)
+target_compile_definitions(augur_knob_lab PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(augur_knob_lab PRIVATE juce::juce_graphics juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
 # The DAW session check: loads the built AUGUR-5.vst3 through JUCE's VST3 hosting, saves, closes, reopens and restores
 # into a running instance (tools/host_check, D-071). Run it after building Augur5_VST3.

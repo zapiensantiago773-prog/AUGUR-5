@@ -180,7 +180,11 @@ struct PixelCache
     int w = 0, h = 0;
     // Draws the cached picture of `paint` (in a w x h area at `at`), rebuilding it first when needed.
     void draw (juce::Graphics& g, juce::Point<float> at, int width, int height, const std::function<void (juce::Graphics&)>& paint);
+    void invalidate() { image = {}; } // drawn again on the next draw (what it shows changed)
 };
+
+// A picture's area averaged down (premultiplied, no shimmer) or resampled up to width x height: a software image.
+juce::Image areaScaled (const juce::Image& source, juce::Rectangle<int> area, int width, int height);
 
 //==============================================================================
 // Motion (emilkowalski/skills, "animate" and "apple-design"): springs for anything the hand can interrupt (they
