@@ -1479,3 +1479,13 @@ Todo queda bajo 2 ms y el gabinete no cambia el costo.
 - Por control (`--profile`, render por software, 1.5x), lo que más cuesta en MAIN es el horizonte (6.1 ms, con su propio hilo) y las pantallas que se mueven: medidores de voces 2.3 ms, filtro 2.0 ms.
 - La barra de pestañas cuesta 2.4 ms, pero solo repinta al deslizar.
 - Si hace falta más margen, el lugar es ahí, no en el gabinete.
+
+## D-073 · Versión 1.9.0 (2026-12-23)
+El usuario dio por terminada la interfaz en 3D ("ya quedo listo") y pidió los instaladores de Windows y macOS en `Escritorio\AUGUR-5`. Como en PYTHIA, los instaladores llevan solo el plug-in y los packs van aparte.
+- **Contenido:** D-071 (sesiones y racks de Ableton, instalador solo con el plug-in) y D-072 (el instrumento en 3D, el valor escrito con clic derecho y el gabinete).
+- **Por qué 1.9.0 y no otra 1.8.0:** la 1.8.0 del escritorio no trae el 3D, y macOS se quedó en 1.7.0. Un número nuevo distingue los dos instaladores.
+- **Notas de la versión:** `docs/release_notes_1.9.0.md`. Incluye una sección para quien viene de 1.7, porque 1.8.0 no salió para macOS.
+- **Guía rápida del instalador** (`installer/win/guide.html`):
+  - nuevo: el valor exacto con clic derecho y el gabinete de cada tema;
+  - el color de acento baja de `#c8552f` a `#a8431f` para un contraste de 4.8:1 sobre el fondo (antes 3.5:1).
+- **Compatibilidad:** parámetros, presets y packs sin cambios. El sonido es el de 1.8.0.

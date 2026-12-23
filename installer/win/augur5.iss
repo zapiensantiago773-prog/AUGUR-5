@@ -1,10 +1,10 @@
 ﻿; AUGUR-5 "3340" - Windows installer (Inno Setup 6).
-;   iscc /DVersion=1.8.0 /DPreset=win-release installer\win\augur5.iss
+;   iscc /DVersion=1.9.0 /DPreset=win-release installer\win\augur5.iss
 ; Components: the VST3 plug-in (the standard shared folder every host scans) and the standalone application. Preset
 ; packs are separate products: they install from the plug-in (SETTINGS > INSTALL PACK), never from here (D-071).
 ; English and Spanish. The AppId never changes: new versions install over old ones.
 #ifndef Version
-  #define Version "1.8.0"
+  #define Version "1.9.0"
 #endif
 #ifndef Preset
   #define Preset "win-release"
